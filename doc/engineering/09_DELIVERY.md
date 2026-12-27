@@ -1,0 +1,35 @@
+This file describes how ZFSilo is built, checked and released as binaries and container images.
+
+## At a glance
+
+A commit moves from local checks to GitHub Actions, automated versioning via `release-please` and Nix-built OCI images pushed to GitHub Container Registry (GHCR). This diagram shows the release pipeline.
+
+```mermaid
+flowchart LR
+  Commit["Commit on branch"] --> Check["check.yaml (nix develop -c just check)"]
+  Check --> Main["Merge to main"]
+  Main --> RP["release-please PR and tag"]
+  RP --> Build["Nix OCI image build"]
+  Build --> GHCR["Push to ghcr.io/jovulic"]
+```
+
+## Build
+
+Nix derivations in `api/default.nix`, `app/default.nix` and `csi/default.nix` produce the API artifacts, the `zfsilo` binary, the `zfsilo-csi` binary and OCI container images for both servers. Each artifact is stamped with `<version>-<shortRev>`, reading the base version from `version.txt`. Both Go builds inject the version string via `-ldflags` and bundle CA certificates (`pkgs.cacert`) plus `iana-etc` into the container images.
+
+The `api`, `app` and `csi` derivations set `__noChroot = true` because `buf` and Go workspace builds currently fetch dependencies during build phases.
+
+## Checks
+
+GitHub Actions workflow `.github/workflows/check.yaml` runs on push. It installs Nix and executes `nix develop -c just check`, running the exact validation, unit tests, builds and linters defined in [SOURCE](08_SOURCE.md#tooling).
+
+## Releases
+
+Merging commits to `main` triggers `.github/workflows/release.yaml` using `release-please` configured by `release-please-config.json`. Commit types from [SOURCE](08_SOURCE.md#commits) drive version bumps in `version.txt` and changelog sections in `CHANGELOG.md`.
+
+When a release is created, the workflow updates floating `v<major>` and `v<major>.<minor>` git tags alongside the exact `v<major>.<minor>.<patch>` tag. The publish job builds both OCI images with Nix and pushes them to `ghcr.io/jovulic/zfsilo` and `ghcr.io/jovulic/zfsilo-csi`, tagged with both `:<version>` and `:<version>-<shortRev>`.
+
+## Decisions
+
+- [D-0011 Repository tooling and commits](../decisions/0011-repository-tooling-and-commits.md)
+- [D-0012 Nix delivery and MicroVM stack](../decisions/0012-nix-delivery-and-microvm-stack.md)
