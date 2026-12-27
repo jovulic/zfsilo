@@ -1,90 +1,33 @@
-# Project: ZFSilo
+# AGENTS.md
 
-This document provides context for the Gemini code assistant to understand the `zfsilo` project.
+ZFSilo is a ZFS-based network storage control plane over iSCSI and NVMe-oF TCP with a CSI driver. The [README](README.md) says what it does.
 
-## Project Overview
+## Where things live
 
-`zfsilo` is a ZFS-based network storage layer over iSCSI with CSI (Container Storage Interface) integration. It is written in Go and uses [ConnectRPC](https://connectrpc.com/) for its gRPC-compatible API. The project provides a control plane for managing ZFS datasets and exporting them as block devices or filesystems via iSCSI, primarily for Kubernetes environments.
+Each fact lives in one place. Link to it rather than restating it.
 
-## Repository Structure
+- `doc/product/` says what ZFSilo is, who it is for, why and the commitments it makes. Start at [PRODUCT](doc/product/01_PRODUCT.md).
+- `doc/engineering/` says how ZFSilo is built at a high level. Start at [OVERVIEW](doc/engineering/01_OVERVIEW.md). [SOURCE](doc/engineering/08_SOURCE.md) covers the layout, tooling and how code is written. `doc/engineering/models/` holds [Alloy models](doc/engineering/models/README.md) that verify the design's invariants and state transitions.
+- `doc/decisions/` records each choice and why it was made. `doc/deferrals/` records work left for later on purpose.
+- `openspec/` holds the detail the documents leave out, as specs, and the changes that build ZFSilo.
 
-The project is organized as a multi-module Go workspace (`go.work`).
+The documents are the design ZFSilo is built toward, whether or not it is built yet. They never track progress.
 
-### `api/`
-Defines the public API schema and contains generated code.
-- **Source**: `api/src/zfsilo/v1/zfsilo.proto` defines `Service` (general info) and `VolumeService` (lifecycle).
-- **Generation**: Uses `buf` to generate Go code and OpenAPI v3 specs.
-- **Communication**: Uses ConnectRPC for all internal and external communication.
+Use the terms [Terms](doc/product/01_PRODUCT.md#terms) and [DOMAIN](doc/engineering/03_DOMAIN.md) define, with the same meaning and capitals.
 
-### `app/`
-The main `zfsilo` server (Target side). It runs on the storage node.
-- **Internal Architecture** (`app/internal/`):
-    - **`command/`**: Typed wrappers around system CLIs (`zfs`, `zpool`, `iscsiadm`, `targetcli`, `mount`, `fs`). This is the bridge to the OS.
-    - **`service/`**: Implements the ConnectRPC interfaces. Handles complex workflows (e.g., volume creation with iSCSI target export).
-    - **`database/`**: GORM-based persistence (SQLite/JSON) for tracking volume state and metadata.
-    - **`converter/`**: Translates between Protobuf API messages and internal database models.
-- **Build Tags**: Uses `json1` for SQLite JSON support.
+## Making changes
 
-### `csi/`
-Implementation of the Container Storage Interface (CSI) driver.
-- **Role**: Acts as a bridge between Kubernetes (or any CSI consumer) and the `zfsilo` app.
-- **Implementation**: Implements `Identity`, `Controller`, and `Node` services.
-- **Node Service**: Handles local iSCSI login/logout and mounting on the client node.
-- **Controller Service**: Handles volume provisioning and iSCSI target mapping by calling `app`.
+- A change to behavior or code starts as an OpenSpec change: `/opsx:propose`, then `/opsx:apply`, then `/opsx:archive`. Use `/opsx:explore` to think a problem through first. A change to the documents alone does not need one.
+- Once you propose a change that makes design choices, review it before apply with the `review-change` skill, as SOURCE's [Change reviews](doc/engineering/08_SOURCE.md#change-reviews) sets out. Skip that review only for a small, mechanical change, and say so in chat. If you cannot find the `review-change` skill, prompt the user in chat rather than continuing unreviewed. Every change's last task group reviews it again before archive. Bring the findings to the person you are working with, who decides each one.
+- A change that alters or adds to the design updates the documents, and any Alloy model in `doc/engineering/models/` that covers that part, in the same change. Run `just model <name>` and inspect `.alloy/<name>/receipt.json` and its solutions to verify the model holds.
+- Before editing a document, read the documents' [Maintenance](doc/README.md#maintenance) section. It sets the writing style, the example world and how IDs are used.
+- Write code as SOURCE's [Code](doc/engineering/08_SOURCE.md#code) section sets out.
+- Work in logical chunks, each one commit a reviewer can read on its own, with `just check` passing. `just format` formats the source files.
+- Stop after each chunk so a reviewer can review it before the next one starts.
+- Commit messages follow SOURCE's [Commits](doc/engineering/08_SOURCE.md#commits).
 
-### `lib/`
-Shared Go library packages.
-- **`command/`**: Abstraction for executing shell commands, facilitating testing/mocking.
-- **`try/`**: A "transaction-like" utility for reversible system operations. Ensures that if a multi-step mutation (e.g., "Create ZFS" -> "Export iSCSI") fails mid-way, previous steps are undone.
-- **`selfcert/`**: Helpers for generating self-signed certificates for TLS.
-- **`tagged/`, `genericutil/`, `stringutil/`, `structutil/`**: General Go helpers.
+## Tools
 
-### `nix/stacks/dev/`
-Reproducible development and testing environment using **MicroVMs**.
-- **`give` VM**: Acts as the storage server (runs `zfsilo app`, ZFS, iSCSI target).
-- **`take` VM**: Acts as the client/initiator (runs `zfsilo csi`, `openiscsi`).
-- **Orchestration**: Managed via Nix Flakes and `nix run .#dev-stack`.
-
-## Key Architecture Concepts
-
-1.  **CLI Wrapping**: Instead of C bindings, it manages storage by invoking standard tools (`zfs`, `targetcli`).
-2.  **Reversibility**: Uses `lib/try` to maintain consistency across system-level mutations.
-3.  **Volume Lifecycle**: Volumes progress through a state machine: `INITIAL` -> `PUBLISHED` (Target ready) -> `CONNECTED` (Initiator logged in) -> `STAGED` (Storage available on node) -> `MOUNTED` (FS available).
-4.  **ConnectRPC**: Modern, simplified gRPC implementation that works over HTTP/1.1 and HTTP/2.
-5.  **Authentication**: Uses Bearer tokens verified via Unary Interceptors in both `app` and `csi`.
-
-## Development & Tooling
-
-The project uses `just` as a command runner and Nix for the environment.
-- **`nix develop`**: Enter the dev shell with all dependencies (Go 1.24+, Just, etc.).
-- **`just dev`**: Launch the MicroVM dev stack.
-- **`just build`**: Compile all binaries.
-- **`just test`**: Run all tests.
-- **`just app` / `just csi`**: Run the components locally (requires configuration).
-- **Dependency Injection**: Uses [Google Wire](https://github.com/google/wire) for wiring components.
-
-## API Services
-- **`Service`**:
-    - `GetCapacity`: Returns free space in the ZFS pool.
-- **`HostService`**:
-    - `GetHost`/`ListHosts`: Query host (storage nodes or clients) metadata.
-    - `CreateHost`/`UpdateHost`/`DeleteHost`: Manage host registrations and secrets.
-- **`VolumeService`**:
-    - `GetVolume`/`ListVolumes`: Query volume metadata and status.
-    - `CreateVolume`/`UpdateVolume`/`DeleteVolume`: Manage ZFS datasets and persistence.
-    - `PublishVolume`/`UnpublishVolume`: Manage iSCSI Target configuration.
-    - `ConnectVolume`/`DisconnectVolume`: Manage iSCSI Initiator login/logout.
-    - `MountVolume`/`UnmountVolume`: Manage local filesystem mounting.
-    - `StatsVolume`: Get filesystem usage (total/used/available).
-    - `SyncVolume`/`SyncVolumes`: Reconcile actual system state with the database.
-
-## Technical Gotchas & Safety
-- **Host Roles**: Hosts are either `SERVER` or `CLIENT`. Accessing `.Server` or `.Client` fields on the `HostRole` struct without checking the role type can lead to nil pointer panics.
-- **Connection Details**: Use `getServerConnection(host)` in `app/internal/service/service_volume.go` ONLY for hosts with a `SERVER` role to retrieve endpoints. For `CLIENT` roles, access `host.Key` directly as they do not have a server endpoint.
-- **Database Logic**: Uses SQLite with GORM. Be mindful of JSON field handling via `datatypes.JSONType`.
-
-## Code Style & Conventions
-- **Linting**: Enforced via `golangci-lint` (see `.golangci.yaml`).
-- **Formatting**: Standard `go fmt`.
-- **Persistence**: Database models are in `app/internal/database`.
-- **Protobuf**: Managed via `buf`. All proto definitions are in `api/src`.
+- Every tool comes from the Nix dev shell, which direnv loads on entering the repository, or `nix develop`. A new tool is added to `flake.nix`, not installed globally.
+- An agent's shell may not load direnv, so run tools through the dev shell, as in `nix develop -c just check` or `nix develop -c openspec list`.
+- The OpenSpec commands and skills in `.agent/` and `.gemini/` are generated. Do not edit them. After upgrading OpenSpec, regenerate them with `openspec update`.
