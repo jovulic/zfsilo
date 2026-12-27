@@ -1,0 +1,23 @@
+schema: spec-driven
+
+context: |
+  The documents in doc/ are the design ZFSilo is built toward, at a high level, whether or not it is built yet: doc/product/ says what it is, why, and the commitments it makes, doc/engineering/ how it is built, and doc/decisions/ why each choice was made.
+  Specs hold the detail the documents leave out, such as endpoints, schemas, algorithms, exact rules and defaults, and event and message formats. Specs and changes link to the documents for context and reasons, and never restate them. Links start at the repository root, such as /doc/engineering/04_API.md#paths, since archiving moves a change's files.
+  Specs cover ZFSilo's own behavior. Developer tooling, such as the dev shell, `just` recipes and the MicroVM dev stack, is described in SOURCE and in a change's design and tasks, not in specs.
+
+rules:
+  proposal:
+    - Cite the product and engineering IDs the change directly serves, such as J-01, C-04 or D-0006, where any apply.
+    - Name a new capability in the terms the product and engineering documents use, as one kebab-case segment.
+  design:
+    - Name any choice the engineering documents would record, such as a new technology or a departure from a decision. A task then records it there, with a new or changed decision.
+  tasks:
+    - Group tasks so that each group makes one commit a reviewer can read on its own, ending with `just check` passing.
+    - Include a task to update the documents (and any Alloy model in `doc/engineering/models/` that covers the changed part) where the change alters or adds to the design they describe, never to report progress.
+    - End with a group that reviews the change before archive, as /doc/engineering/08_SOURCE.md#change-reviews sets out, then makes the edits accepted from what it finds, ending with `just check` passing. When nothing is accepted, the group makes no commit.
+
+operations:
+  apply:
+    guidance:
+      - Stop after each task group so a reviewer can review it before the next group starts.
+      - If the work shows a document or spec is wrong, stop and raise it rather than working around it.
