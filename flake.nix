@@ -74,11 +74,18 @@
               pkgs.toybox
               pkgs.openssh
               pkgs.podman
+              pkgs.golangci-lint
+              pkgs.nixfmt
+              pkgs.alloy6
+              pkgs.openspec
             ]
             ++ api.shell.packages
             ++ app.shell.packages
             ++ csi.shell.packages;
+
+            OPENSPEC_TELEMETRY = "0";
           };
+          formatter = pkgs.nixfmt-tree;
           packages = {
             api = api.package;
             app = app.packages.binary;

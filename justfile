@@ -1,3 +1,26 @@
+# List the available recipes.
+default:
+    @just --list
+
+# Run every check.
+check:
+    openspec validate --all --strict
+    just test_short
+    just build
+    just lint
+
+# Format the source files.
+format:
+    nix fmt
+    (cd api && go fmt .)
+    (cd app && go fmt ./...)
+    (cd csi && go fmt ./...)
+    (cd lib && go fmt ./...)
+
+# Run an Alloy model and write its receipt and solutions to .alloy/<name>/.
+model name:
+    alloy6 exec -f -o ".alloy/{{name}}" "doc/engineering/models/{{name}}.als"
+
 dev:
     nix run .#dev-stack
 
