@@ -48,7 +48,7 @@ Handlers return ConnectRPC error codes mapped directly from validation, state an
 
 ## Versions
 
-The API is package-versioned under `zfsilo.v1`, and the repository is still pre-`v1.0`. Buf enforces `STANDARD` lint rules and `FILE`-level breaking-change checks in `api/buf.yaml`. Callers should pin compatible `app` and `csi` versions together while the API remains on `v0.x`.
+The API is package-versioned under `zfsilo.v1`, and the repository is still pre-`v1.0`. Buf enforces `STANDARD` lint rules (excluding vendored `src/gnostic`) and `FILE`-level breaking-change checks in `api/buf.yaml`. Callers should pin compatible `app` and `csi` versions together while the API remains on `v0.x`.
 
 ## Decisions
 

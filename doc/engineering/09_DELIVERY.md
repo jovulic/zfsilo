@@ -6,7 +6,7 @@ A commit moves from local checks to GitHub Actions, automated versioning via `re
 
 ```mermaid
 flowchart LR
-  Commit["Commit on branch"] --> Check["check.yaml (nix develop -c just check)"]
+  Commit["Commit on branch"] --> Check["check.yaml (nix flake check --option sandbox true)"]
   Check --> Main["Merge to main"]
   Main --> RP["release-please PR and tag"]
   RP --> Build["Nix OCI image build"]
@@ -15,19 +15,19 @@ flowchart LR
 
 ## Build
 
-Nix derivations in `api/default.nix`, `app/default.nix` and `csi/default.nix` produce the API artifacts, the `zfsilo` binary, the `zfsilo-csi` binary and OCI container images for both servers. Each artifact is stamped with `<version>-<shortRev>`, reading the base version from `version.txt`. Both Go builds inject the version string via `-ldflags` and bundle CA certificates (`pkgs.cacert`) plus `iana-etc` into the container images.
+Nix derivations in `api/default.nix`, `app/default.nix` and `csi/default.nix` target `x86_64-linux` and `aarch64-linux` and produce the API artifacts, the `zfsilo` binary, the `zfsilo-csi` binary and OCI container images for both servers. The `app`, `app-img`, `csi` and `csi-img` outputs are stamped with `<version>-<shortRev>`, reading the base version from `version.txt`, while `api` uses `<version>` alone so unrelated commits do not rebuild it. Both Go builds pass `-trimpath` and inject the version string via `-ldflags` (`app` also passes `-tags "json1"`, D-0005), and both OCI images omit wall-clock `created` timestamps while bundling `pkgs.cacert` and `pkgs.iana-etc`.
 
-The `api`, `app` and `csi` derivations set `__noChroot = true` because `buf` and Go workspace builds currently fetch dependencies during build phases.
+All builds run hermetically inside the Nix sandbox without network access or `__noChroot = true`, using shared fixed-output dependency caches in `nix/go-modules.nix` and `nix/buf-cache.nix` (D-0012).
 
 ## Checks
 
-GitHub Actions workflow `.github/workflows/check.yaml` runs on push. It installs Nix and executes `nix develop -c just check`, running the exact validation, unit tests, builds and linters defined in [SOURCE](08_SOURCE.md#tooling).
+GitHub Actions workflow `.github/workflows/check.yaml` runs on push without a GitHub Actions Nix store cache (D-0012). It installs Nix and executes `nix flake check --option sandbox true`, building `api`, `app`, `app-img`, `csi` and `csi-img` and running `api-gen-diff`, `fmt`, `openspec`, `buf-lint`, `go-test-{app,csi,lib}` and `go-lint-{app,csi,lib}` as described in [SOURCE](08_SOURCE.md#tooling).
 
 ## Releases
 
 Merging commits to `main` triggers `.github/workflows/release.yaml` using `release-please` configured by `release-please-config.json`. Commit types from [SOURCE](08_SOURCE.md#commits) drive version bumps in `version.txt` and changelog sections in `CHANGELOG.md`.
 
-When a release is created, the workflow updates floating `v<major>` and `v<major>.<minor>` git tags alongside the exact `v<major>.<minor>.<patch>` tag. The publish job builds both OCI images with Nix and pushes them to `ghcr.io/jovulic/zfsilo` and `ghcr.io/jovulic/zfsilo-csi`, tagged with both `:<version>` and `:<version>-<shortRev>`.
+The workflow serializes runs with a `concurrency` group so back-to-back merges cannot race tags. When a release is created, both the tag step and the publish job check out the release tag, and floating `v<major>` and `v<major>.<minor>` git tags are updated atomically alongside the exact `v<major>.<minor>.<patch>` tag. The publish job builds both OCI images with Nix sandboxing enabled (`sandbox = true`) and pushes them to `ghcr.io/jovulic/zfsilo` and `ghcr.io/jovulic/zfsilo-csi`, tagged with both `:<version>` and `:<version>-<shortRev>`.
 
 ## Decisions
 

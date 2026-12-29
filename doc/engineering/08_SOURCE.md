@@ -14,10 +14,10 @@ zfsilo/
 ├── app/                Central storage control-plane server and OS CLI wrappers
 ├── csi/                Thin stateless CSI v1 gRPC adapter
 ├── lib/                Shared Go packages (command, cryptoutil, selfcert, helpers)
-├── nix/                Nested MicroVM dev stack definitions
-├── doc/               High-level product, engineering, decision and deferral docs
+├── nix/                Shared Nix dependency caches and nested MicroVM dev stack
+├── doc/                High-level product, engineering, decision and deferral docs
 ├── openspec/           Detailed specs and active or archived changes
-├── flake.nix           Nix dev shell, package builds, OCI images and apps
+├── flake.nix           Nix dev shell, package builds, OCI images, checks and apps
 ├── justfile            Root command runner with check, format, model and dev recipes
 ├── AGENTS.md           Repository map and rules for coding agents
 ├── CONTRIBUTING.md     Entry guide for human contributors
@@ -28,7 +28,9 @@ The `openspec/` directory holds the exact behavioral specifications and change p
 
 ## Tooling
 
-Every tool comes from the Nix dev shell defined in `flake.nix` and pinned by `flake.lock`. Running `direnv allow` loads the shell automatically via `.envrc`. Agents and CI invoke commands through `nix develop -c just <recipe>` so every environment runs the same versions.
+Every tool comes from the Nix dev shell defined in `flake.nix` for `x86_64-linux` and `aarch64-linux` and pinned by `flake.lock` (D-0012). Running `direnv allow` loads the shell automatically via `.envrc`. Agents run local recipes through `nix develop -c just <recipe>`, while CI runs `nix flake check --option sandbox true` directly.
+
+The flake's `perSystem.checks` builds `api`, `app`, `app-img`, `csi` and `csi-img`, and runs `api-gen-diff`, `fmt`, `openspec`, `buf-lint`, `go-test-{app,csi,lib}` and `go-lint-{app,csi,lib}`. Nix flake checks read only git-tracked files, so new files must be staged with `git add` before running `just check`.
 
 The dev shell provides Go, `buf`, `protoc-gen-go`, `protoc-gen-connect-go`, `protoc-gen-connect-openapi`, `wire`, `goverter`, `sqlite`, `golangci-lint`, `nixfmt`, `alloy6`, `just`, `openspec` (with telemetry disabled via `OPENSPEC_TELEMETRY=0`), `openssh`, `podman` and `toybox`. Formatting runs `nixfmt-tree` via `nix fmt` plus `go fmt` across all four Go modules.
 
@@ -36,13 +38,13 @@ The root `justfile` exposes these common recipes.
 
 | Recipe | Purpose |
 | --- | --- |
-| `just check` | Runs `openspec validate --all --strict`, `just test_short`, `just build` and `just lint` |
+| `just check` | Warns on untracked files and runs `nix flake check --option sandbox true` |
 | `just format` | Runs `nix fmt` and `go fmt` across `api`, `app`, `csi` and `lib` |
 | `just model <name>` | Runs `alloy6 exec` on `doc/engineering/models/<name>.als` and writes receipts to `.alloy/<name>/` |
-| `just test_short` | Runs unit tests across `app`, `lib` and `csi` without MicroVMs |
+| `just test_short` | Runs unit tests across `app` (with `-tags "json1"`), `lib` and `csi` without MicroVMs |
 | `just test` | Runs full unit, integration and CSI sanity tests against running MicroVMs |
-| `just build` | Compiles `app` and `csi` with the `json1` build tag |
-| `just lint` | Runs `golangci-lint` across `app`, `csi` and `lib` |
+| `just build` | Compiles `app` (which requires the `json1` build tag, D-0005) and `csi` |
+| `just lint` | Runs `buf lint` in `api` and `golangci-lint` across `app`, `csi` and `lib` |
 | `just dev` | Starts the nested MicroVM dev stack via `process-compose` |
 | `just dev_build` | Builds the dev VM host NixOS configuration without launching it |
 | `just app` / `just csi` | Runs `app` or `csi` with its example `config.json` |
@@ -96,5 +98,7 @@ OpenSpec changes go through two review gates run by fresh subagents who receive 
 
 ## Decisions
 
+- [D-0005 SQLite, GORM and field encryption](../decisions/0005-sqlite-gorm-field-encryption.md)
 - [D-0011 Repository tooling and commits](../decisions/0011-repository-tooling-and-commits.md)
+- [D-0012 Nix delivery and MicroVM stack](../decisions/0012-nix-delivery-and-microvm-stack.md)
 - [D-0013 Code generation boundaries](../decisions/0013-code-generation-boundaries.md)

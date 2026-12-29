@@ -84,6 +84,6 @@ The project is organized as a Go workspace:
 - `app/`: Centralized control-plane server and OS CLI wrappers.
 - `csi/`: Thin stateless CSI v1 driver.
 - `lib/`: Shared libraries for command execution, cryptography and utilities.
-- `nix/`: NixOS MicroVM dev stack definitions.
+- `nix/`: Shared Nix dependency caches and NixOS MicroVM dev stack definitions.
 - `doc/`: Product, engineering, decision and deferral documentation.
 - `openspec/`: Detailed specifications and change proposals.
