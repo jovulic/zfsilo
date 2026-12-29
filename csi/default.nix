@@ -2,8 +2,13 @@
   pkgs,
   version,
   commitHashShort,
+  goModules,
   ...
 }:
+let
+  fs = pkgs.lib.fileset;
+  nonTestGoFiles = fs.fileFilter (f: f.hasExt "go" && !(pkgs.lib.hasSuffix "_test.go" f.name));
+in
 {
   shell = {
     packages = [
@@ -18,50 +23,46 @@
       app = pkgs.stdenv.mkDerivation {
         pname = "zfsilo-csi";
         version = stamp;
-        src =
-          let
-            src = ../.;
-          in
-          pkgs.lib.sources.cleanSourceWith {
-            name = "source";
-            src = src;
-            filter =
-              path: type:
-              let
-                relative = pkgs.lib.removePrefix "${toString src}/" (toString path);
-                segments = pkgs.lib.splitString "/" relative;
-                first = pkgs.lib.head segments;
-                last = pkgs.lib.last segments;
-              in
-              (
-                pkgs.lib.elem first [
-                  ".gitignore"
-                  "api"
-                  "app"
-                  "csi"
-                  "lib"
-                  "go.work"
-                  "go.work.sum"
-                ]
-                && last != "result"
-              );
-          };
+        src = fs.toSource {
+          root = ../.;
+          fileset = fs.unions [
+            ../go.work
+            ../go.work.sum
+            ../api/go.mod
+            ../api/go.sum
+            ../api/gen/go
+            ../app/go.mod
+            ../app/go.sum
+            ../csi/go.mod
+            ../csi/go.sum
+            (nonTestGoFiles ../csi)
+            ../lib/go.mod
+            ../lib/go.sum
+            (nonTestGoFiles ../lib)
+          ];
+        };
 
         nativeBuildInputs = [
           pkgs.go
-          pkgs.gitMinimal
-          pkgs.cacert
         ];
         configurePhase = ''
           runHook preConfigure
-          export GOCACHE=$TMPDIR/go-cache
+          export HOME="$TMPDIR/home"
+          export GOCACHE="$TMPDIR/go-cache"
           export GOPATH="$TMPDIR/go"
+          export GOPROXY="file://${goModules}/cache/download"
+          export GOSUMDB=off
+          export GOTOOLCHAIN=local
+          export GOENV=off
+          export GOFLAGS="-mod=readonly"
+          mkdir -p "$HOME" "$GOCACHE" "$GOPATH"
           runHook postConfigure
         '';
         buildPhase = ''
           runHook preBuild
 
           go build \
+            -trimpath \
             -ldflags="-X github.com/jovulic/zfsilo/csi/internal/extvar.Version=${stamp}" \
             -v \
             -o zfsilo-csi \
@@ -77,9 +78,6 @@
 
           runHook postInstall
         '';
-        # We need to break the sandbox as buf requires an web access to perform
-        # the build.
-        __noChroot = true;
       };
     in
     {
@@ -87,7 +85,6 @@
       image = pkgs.dockerTools.buildImage {
         name = "zfsilo-csi";
         tag = stamp;
-        created = "now";
         copyToRoot = [
           app
           pkgs.cacert # required for ssl/tls to work in go

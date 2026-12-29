@@ -50,14 +50,16 @@
           ...
         }:
         let
+          goModules = pkgs.callPackage ./nix/go-modules.nix { };
+          bufCache = pkgs.callPackage ./nix/buf-cache.nix { };
           api = pkgs.callPackage ./api {
-            inherit version commitHashShort;
+            inherit version bufCache;
           };
           app = pkgs.callPackage ./app {
-            inherit version commitHashShort;
+            inherit version commitHashShort goModules;
           };
           csi = pkgs.callPackage ./csi {
-            inherit version commitHashShort;
+            inherit version commitHashShort goModules;
           };
         in
         {
