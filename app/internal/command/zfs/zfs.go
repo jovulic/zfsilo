@@ -43,11 +43,11 @@ func (z ZFS) CreateVolume(ctx context.Context, args CreateVolumeArguments) error
 
 	if len(args.Options) > 0 {
 		for key, value := range args.Options {
-			cmd.WriteString(fmt.Sprintf(" -o %s=%s", key, value))
+			fmt.Fprintf(&cmd, " -o %s=%s", key, value)
 		}
 	}
 
-	cmd.WriteString(fmt.Sprintf(" -V %d %s", args.Size, args.Name))
+	fmt.Fprintf(&cmd, " -V %d %s", args.Size, args.Name)
 
 	_, err := z.retryOnBusy(ctx, func() (*command.CommandResult, error) {
 		result, err := z.executor.Exec(ctx, cmd.String())
@@ -72,7 +72,7 @@ func (z ZFS) DestroyVolume(ctx context.Context, args DestroyVolumeArguments) err
 	var cmd strings.Builder
 	cmd.WriteString("zfs destroy")
 
-	cmd.WriteString(fmt.Sprintf(" %s", args.Name))
+	fmt.Fprintf(&cmd, " %s", args.Name)
 
 	_, err := z.retryOnBusy(ctx, func() (*command.CommandResult, error) {
 		result, err := z.executor.Exec(ctx, cmd.String())

@@ -33,10 +33,10 @@ func TestVolumeConversion(t *testing.T) {
 		Transport: datatypes.NewJSONType(database.VolumeTransport{
 			Type: database.VolumeTransportTypeISCSI,
 		}),
-		ServerHost:    "hosts/hst-server",
-		ClientHost:    "hosts/hst-client",
-		StagingPath:   "/mnt/vol",
-		TargetPaths:   datatypes.JSONSlice[string]{"/var/lib/kubelet/pods/pod1/volumes/vol1"},
+		ServerHost:  "hosts/hst-server",
+		ClientHost:  "hosts/hst-client",
+		StagingPath: "/mnt/vol",
+		TargetPaths: datatypes.JSONSlice[string]{"/var/lib/kubelet/pods/pod1/volumes/vol1"},
 		Options: datatypes.NewJSONType(database.VolumeOptionList{
 			{Key: "snap", Value: "true"},
 			{Key: "atime", Value: "off"},

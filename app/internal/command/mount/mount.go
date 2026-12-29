@@ -35,14 +35,14 @@ func (m Mount) Mount(ctx context.Context, args MountArguments) error {
 	cmd.WriteString("mount")
 
 	if args.FSType != "" {
-		cmd.WriteString(fmt.Sprintf(" -t '%s'", args.FSType))
+		fmt.Fprintf(&cmd, " -t '%s'", args.FSType)
 	}
 
 	if len(args.Options) > 0 {
-		cmd.WriteString(fmt.Sprintf(" -o '%s'", strings.Join(args.Options, ",")))
+		fmt.Fprintf(&cmd, " -o '%s'", strings.Join(args.Options, ","))
 	}
 
-	cmd.WriteString(fmt.Sprintf(" '%s' '%s'", args.SourcePath, args.TargetPath))
+	fmt.Fprintf(&cmd, " '%s' '%s'", args.SourcePath, args.TargetPath)
 
 	result, err := m.executor.Exec(ctx, cmd.String())
 	if err != nil {

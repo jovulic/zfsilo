@@ -1494,4 +1494,3 @@ func (s *VolumeService) getExecutorForHost(ctx context.Context, hostID string) (
 	}
 	return executor, host, nil
 }
-

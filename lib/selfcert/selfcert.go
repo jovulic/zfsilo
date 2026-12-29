@@ -16,6 +16,8 @@ import (
 	"time"
 )
 
+const certificateValidity = time.Hour * 24 * 365 * 10
+
 func GenerateCertificate() (tls.Certificate, error) {
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -26,7 +28,7 @@ func GenerateCertificate() (tls.Certificate, error) {
 		SerialNumber:          big.NewInt(1),
 		Subject:               pkix.Name{Organization: []string{"Acme Co"}},
 		NotBefore:             time.Now(),
-		NotAfter:              time.Now().Add(time.Hour * 24 * 365 * 10),
+		NotAfter:              time.Now().Add(certificateValidity),
 		KeyUsage:              x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,

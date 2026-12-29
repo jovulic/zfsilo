@@ -13,9 +13,16 @@ import (
 	"golang.org/x/crypto/argon2"
 )
 
+const (
+	argon2Time      = 1
+	argon2MemoryKiB = 64 * 1024
+	argon2Threads   = 4
+	argon2KeyLen    = 32
+)
+
 // NewKey derives a 32-byte key from a secret string using Argon2id.
 func NewKey(secret, salt []byte) []byte {
-	return argon2.IDKey(secret, salt, 1, 64*1024, 4, 32)
+	return argon2.IDKey(secret, salt, argon2Time, argon2MemoryKiB, argon2Threads, argon2KeyLen)
 }
 
 // Encrypt encrypts plain text using AES-GCM with the provided key. The key

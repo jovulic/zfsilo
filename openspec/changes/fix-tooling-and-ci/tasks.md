@@ -2,13 +2,13 @@ Each numbered group makes one commit a reviewer can read on its own, ending with
 
 ## 1. Lint fixes, formatting and linter configuration
 
-- [ ] 1.1 Replace `cmd.WriteString(fmt.Sprintf(...))` with `fmt.Fprintf(&cmd, ...)` at `app/internal/command/mount/mount.go` lines 38, 42 and 45 and `app/internal/command/zfs/zfs.go` lines 46, 50 and 75 to resolve all six `staticcheck QF1012` errors.
-- [ ] 1.2 Format the three existing unformatted Go files (`app/internal/converter/volume_test.go`, `app/internal/service/service_volume.go`, `csi/internal/service/util.go`) with `gofmt -w`.
-- [ ] 1.3 Extract named constants for the `mnd` findings in `lib/cryptoutil/cryptoutil.go:18` (preserving `64 * 1024` KiB = 64 MiB memory, `1` iteration, `4` threads and `32`-byte key per `/doc/engineering/07_SECURITY.md:21`, e.g. `argon2MemoryMiB = 64` multiplied by `1024`) and in `lib/selfcert/selfcert.go:29` (extracting the full validity duration into a `const`, or named constants for `24`, `365` and `10`, so `mnd` does not re-flag `24` or `365`).
-- [ ] 1.4 Switch `lib/cryptoutil/cryptoutil_test.go`, `lib/genericutil/genericutil_test.go` and `lib/structutil/structutil_test.go` to external `<pkg>_test` packages to satisfy `testpackage`, without changing production APIs unless noted and approved.
-- [ ] 1.5 Disable deprecated `gomodguard` in `app/.golangci.yaml`, `csi/.golangci.yaml` and `lib/.golangci.yaml`, add `-tags "json1"` to `test` and `test_short` in `app/justfile` (leaving `csi/justfile` untouched), and update root `justfile:42` `test_short` to delegate `app` to `(cd app && just test_short)`.
-- [ ] 1.6 Add a `lint` recipe (`golangci-lint run`) to `lib/justfile`, exclude `src/gnostic` under `lint.ignore` in `api/buf.yaml`, add a `lint` recipe (`buf lint`) to `api/justfile`, and add both `(cd api && just lint)` and `(cd lib && just lint)` to root `justfile` `lint`.
-- [ ] 1.7 Verify `gofmt -l api/api.go` plus non-generated Go files in `app`, `csi` and `lib` prints nothing, and verify `just lint` (zero errors and zero `gomodguard` warnings) and `just check` pass.
+- [x] 1.1 Replace `cmd.WriteString(fmt.Sprintf(...))` with `fmt.Fprintf(&cmd, ...)` at `app/internal/command/mount/mount.go` lines 38, 42 and 45 and `app/internal/command/zfs/zfs.go` lines 46, 50 and 75 to resolve all six `staticcheck QF1012` errors.
+- [x] 1.2 Format the three existing unformatted Go files (`app/internal/converter/volume_test.go`, `app/internal/service/service_volume.go`, `csi/internal/service/util.go`) with `gofmt -w`.
+- [x] 1.3 Extract named constants for the `mnd` findings in `lib/cryptoutil/cryptoutil.go:18` (preserving `64 * 1024` KiB = 64 MiB memory, `1` iteration, `4` threads and `32`-byte key per `/doc/engineering/07_SECURITY.md:21`, e.g. `argon2MemoryMiB = 64` multiplied by `1024`) and in `lib/selfcert/selfcert.go:29` (extracting the full validity duration into a `const`, or named constants for `24`, `365` and `10`, so `mnd` does not re-flag `24` or `365`).
+- [x] 1.4 Switch `lib/cryptoutil/cryptoutil_test.go`, `lib/genericutil/genericutil_test.go` and `lib/structutil/structutil_test.go` to external `<pkg>_test` packages to satisfy `testpackage`, without changing production APIs unless noted and approved.
+- [x] 1.5 Disable deprecated `gomodguard` in `app/.golangci.yaml`, `csi/.golangci.yaml` and `lib/.golangci.yaml`, add `-tags "json1"` to `test` and `test_short` in `app/justfile` (leaving `csi/justfile` untouched), and update root `justfile:42` `test_short` to delegate `app` to `(cd app && just test_short)`.
+- [x] 1.6 Add a `lint` recipe (`golangci-lint run`) to `lib/justfile`, exclude `src/gnostic` under `lint.ignore` in `api/buf.yaml`, add a `lint` recipe (`buf lint`) to `api/justfile`, and add both `(cd api && just lint)` and `(cd lib && just lint)` to root `justfile` `lint`.
+- [x] 1.7 Verify `gofmt -l api/api.go` plus non-generated Go files in `app`, `csi` and `lib` prints nothing, and verify `just lint` (zero errors and zero `gomodguard` warnings) and `just check` pass.
 
 ## 2. Hermetic Nix derivations
 

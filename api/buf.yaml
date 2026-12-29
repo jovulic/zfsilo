@@ -6,6 +6,8 @@ deps: # https://buf.build/search
 lint:
   use:
     - STANDARD
+  ignore:
+    - src/gnostic
 breaking:
   use:
     - FILE

@@ -39,7 +39,7 @@ test:
     (cd csi && just test)
 
 test_short:
-    (cd app && go test -short ./...)
+    (cd app && just test_short)
     (cd lib && go test -short ./...)
     (cd csi && go test -short ./...)
 
@@ -48,5 +48,7 @@ build:
     (cd csi && just build)
 
 lint:
+    (cd api && just lint)
     (cd app && just lint)
     (cd csi && just lint)
+    (cd lib && just lint)
