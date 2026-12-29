@@ -28,7 +28,7 @@ The flake SHALL build the `api`, `app`, `app-img`, `csi` and `csi-img` outputs f
 - **THEN** neither `dockerTools.buildImage` invocation sets `created = "now"`
 
 ### Requirement: Flake package build verification
-`perSystem.checks` SHALL include derivations building `api`, `app`, `app-img`, `csi` and `csi-img` plus `api-gen-diff` comparing `${api.package}/gen/go` and `${api.package}/gen/openapi` against the committed `api/gen/go` and `api/gen/openapi` directories (excluding uncommitted `zfsilo.bin`) so `nix flake check --option sandbox true` builds every shipped deliverable and catches generated-API drift inside the sandbox.
+`perSystem.checks` SHALL include derivations building `api`, `app`, `app-img`, `csi` and `csi-img` plus `api-gen-diff` comparing `${api.package}/go` and `${api.package}/openapi` against the committed `api/gen/go` and `api/gen/openapi` directories (excluding uncommitted `zfsilo.bin`) so `nix flake check --option sandbox true` builds every shipped deliverable and catches generated-API drift inside the sandbox.
 
 #### Scenario: Flake check builds all deliverables
 - **WHEN** `nix flake check --option sandbox true` runs on `x86_64-linux`

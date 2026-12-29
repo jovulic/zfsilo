@@ -19,7 +19,7 @@ Today:
 - Update design docs and decisions to match.
 
 **Non-Goals:**
-- Changing runtime storage, API, database or CSI behavior (including Argon2id parameters).
+- Changing runtime storage, API, database or CSI behavior (including Argon2id parameters). The sole Go behavior edit is the narrow reconnect-error check in `lib/command/command.go` (`isConnectionClosedErr`) so `TestRemoteExecutor` passes on TCP `RST` inside the Linux sandbox; broader `lib/command` hardening remains deferred.
 - Running the nested MicroVM integration tests (`just test`) inside `nix flake check` (T-03).
 - Adding a GitHub Actions Nix store cache (skipped deliberately due to poor full-store GHA cache performance and cross-branch sharing restrictions; custom `nix copy` plumbing is not warranted for a solo repo, and Cachix is the natural upgrade path later if needed).
 - Removing `lib/tagged` or editing `csi/justfile` (both kept as requested).
@@ -51,14 +51,14 @@ Introduce a fixed-output derivation in `nix/buf-cache.nix` that populates a dete
 ### 3. `perSystem.checks`, `just check` delegation and CI
 Include deliverables, generated-API drift checking and pure checks in `flake.nix` under `perSystem.checks`:
 - **Deliverables:** `api = api.package`, `app = app.packages.binary`, `app-img = app.packages.image`, `csi = csi.packages.binary`, `csi-img = csi.packages.image` so `nix flake check` actually builds shipped outputs rather than only evaluating `packages.*`.
-- **`api-gen-diff`:** Compares `${api.package}/gen/go` against committed `api/gen/go` and `${api.package}/gen/openapi` against committed `api/gen/openapi` with `diff -ru` (excluding uncommitted `zfsilo.bin`) over a tight `fileset` of `api/gen/go` and `api/gen/openapi`. Refresh committed `api/gen/` with `(cd api && rm -rf gen && just generate)` using the pinned nixpkgs plugins (`protoc-gen-go v1.36.11`, `protoc-gen-connect-go 1.20.0`, `protoc-gen-connect-openapi`) so committed code matches `api.package`.
+- **`api-gen-diff`:** Compares `${api.package}/go` against committed `api/gen/go` and `${api.package}/openapi` against committed `api/gen/openapi` with `diff -ru` (excluding uncommitted `zfsilo.bin`) over a tight `fileset` of `api/gen/go` and `api/gen/openapi`. Refresh committed `api/gen/` with `(cd api && rm -rf gen && just generate)` using the pinned nixpkgs plugins (`protoc-gen-go v1.36.11`, `protoc-gen-connect-go 1.20.0`, `protoc-gen-connect-openapi`) so committed code matches `api.package`.
 - **`fmt`:** Builds `src` with `pkgs.lib.fileset.unions` of `pkgs.lib.fileset.fileFilter (f: f.hasExt "nix") ./.`, root `api/api.go` (matching `justfile:15`, excluding `api/gen/`), and non-generated `*.go` files in `app`, `csi` and `lib` (excluding `wire_gen.go`, `app/internal/converter/impl/` and `*_string.go`). Runs `nixfmt --check` and `gofmt -l` by walking that store path with `find` (never calling `git`, since `.git/` is stripped in `/nix/store`).
-- **`openspec`:** Runs `openspec validate --all --strict` with `OPENSPEC_TELEMETRY=0` and writable `HOME`/`XDG_*` under `$TMPDIR` over a tight `fileset` of `openspec/`.
+- **`openspec`:** Runs `openspec validate --all --strict --no-interactive < /dev/null` with `OPENSPEC_TELEMETRY=0`, `DO_NOT_TRACK=1`, `CI=true` and writable `HOME`/`XDG_*` under `$TMPDIR` over a tight `fileset` of `openspec/` (required because `nix-daemon` attaches a PTY to builder logs, which otherwise hangs `openspec`'s `ora` spinner).
 - **`buf-lint`:** Runs `buf lint` in `api/` over a tight `fileset` (`api/buf.yaml`, `api/buf.lock`, `api/src/`) using `bufCache`.
 - **`go-test-{app,csi,lib}`:** Split per module so editing `csi/` or `lib/` never triggers a cold CGO SQLite compile in `app/`. Each uses `goModules`, offline Go env vars, `go.work`, `go.work.sum` and all four `go.{mod,sum}` files:
   - `go-test-app` adds `-tags "json1"` (D-0005, EP-04), `api/api.go`, `api/gen/openapi/zfsilo/v1/`, `api/gen/go/`, `lib/` Go files and `app/` Go files (`*_test.go` included).
   - `go-test-csi` adds `api/gen/go/` (omitting `api/api.go` and OpenAPI YAML), `lib/` Go files and `csi/` Go files (`*_test.go` included).
-  - `go-test-lib` adds `lib/` Go files (`*_test.go` included).
+  - `go-test-lib` adds `lib/` Go files (`*_test.go` included). `RemoteExecutor.Exec` in `lib/command/command.go` uses a narrow `isConnectionClosedErr` helper matching `io.EOF`, `syscall.ECONNRESET`, `syscall.EPIPE` and `net.ErrClosed` because closing a raw server `net.Conn` inside the Linux sandbox sends TCP `RST` instead of `FIN`.
 - **`go-lint-{app,csi,lib}`:** Split per module with the exact same `fileset` inputs as `go-test-{app,csi,lib}` plus `<module>/.golangci.yaml`, running `golangci-lint run` with `goModules`, offline Go env vars and writable `GOLANGCI_LINT_CACHE` and `XDG_CACHE_HOME` under `$TMPDIR`.
 
 Update root `just check` to print a prominent warning listing any untracked files (`git ls-files --others --exclude-standard`) and then run `nix flake check --option sandbox true` to match CI's enforced sandbox mode. Update root `just test_short` (`justfile:42`) to delegate `app` to `(cd app && just test_short)` so `-tags "json1"` applies in the fast inner loop too. Keep inner-loop recipes (`test_short`, `build`, `lint`, `format`, `model`) available; `just lint` expands to cover `api`, `app`, `csi` and `lib`.

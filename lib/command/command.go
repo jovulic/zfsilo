@@ -8,9 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os/exec"
 	"strings"
 	"sync"
+	"syscall"
 
 	"golang.org/x/crypto/ssh"
 
@@ -208,7 +210,7 @@ func (e *RemoteExecutor) Exec(ctx context.Context, command string) (*CommandResu
 		}
 
 		sess, err := e.client.NewSession()
-		if errors.Is(err, io.EOF) {
+		if isConnectionClosedErr(err) {
 			// The underlying connection dropped (maybe?). Try re-connecting and then
 			// retry creating a session.
 			var client *ssh.Client
@@ -252,6 +254,13 @@ func (e *RemoteExecutor) Exec(ctx context.Context, command string) (*CommandResu
 		return result, err
 	}
 	return result, nil
+}
+
+func isConnectionClosedErr(err error) bool {
+	return errors.Is(err, io.EOF) ||
+		errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.EPIPE) ||
+		errors.Is(err, net.ErrClosed)
 }
 
 func (e *RemoteExecutor) dial(ctx context.Context) (*ssh.Client, error) {

@@ -4,10 +4,16 @@ default:
 
 # Run every check.
 check:
-    openspec validate --all --strict
-    just test_short
-    just build
-    just lint
+    #!/usr/bin/env bash
+    set -euo pipefail
+    untracked=$(git ls-files --others --exclude-standard)
+    if [ -n "$untracked" ]; then
+        echo "WARNING: untracked files are ignored by nix flake check:" >&2
+        while IFS= read -r file; do
+            printf '  %s\n' "$file" >&2
+        done <<< "$untracked"
+    fi
+    nix flake check --option sandbox true
 
 # Format the source files.
 format:
@@ -25,7 +31,7 @@ dev:
     nix run .#dev-stack
 
 dev_build:
-    nix build .#nixosConfigurations.dev.host.config.system.build.toplevel
+    nix build .#nixosConfigurations.dev.config.system.build.toplevel
 
 app:
     nix run .#app -- start --config=./app/config.json
