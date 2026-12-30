@@ -24,6 +24,6 @@ None.
 
 - Database and wiring: `app/internal/database/{crypto,host,logger,volume,wire}.go` and tests (`app/internal/database/crypto_test.go`, new `app/internal/database/logger_test.go`, new `app/internal/database/wire_test.go`).
 - Converters: `app/internal/converter/iface/{converter,host,volume}.go`, Goverter-regenerated `app/internal/converter/impl/{host,volume}.go`, and tests (new `app/internal/converter/host_test.go`, expanded `app/internal/converter/volume_test.go`).
-- Persistence callers: `app/main_app.go`, `app/internal/service/{service_host,service_volume}.go`, and new tests (`app/main_app_test.go`, `app/internal/service/service_persistence_test.go`).
+- Persistence callers: `app/main_app.go`, `app/internal/service/{service_host,service_volume}.go`, and new tests (`app/main_app_test.go`, `app/internal/service/{service_test,service_host_test,service_volume_test,export_test}.go`).
 - Documents: [STORAGE](/doc/engineering/05_STORAGE.md), [SECURITY](/doc/engineering/07_SECURITY.md), [D-0003](/doc/decisions/0003-cli-wrapping-and-configfs.md), [D-0005](/doc/decisions/0005-sqlite-gorm-field-encryption.md), and [D-0006](/doc/decisions/0006-volume-lifecycle-and-reconciliation.md).
 - No Protobuf schema changes, no Wire graph changes, and no Alloy model changes ([volume-lifecycle.als](/doc/engineering/models/volume-lifecycle.als) models lifecycle state transitions and Host referential safety, not SQLite persistence or converters).
