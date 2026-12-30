@@ -35,12 +35,23 @@ func (s *SlogContextAdapter) Error(ctx context.Context, msg string, args ...any)
 	s.getLogger(ctx).ErrorContext(ctx, fmt.Sprintf(msg, args...))
 }
 
+// ParamsFilter strips bind values so SQL trace logs never expose encryption
+// salts or unencrypted credentials.
+func (s *SlogContextAdapter) ParamsFilter(ctx context.Context, sql string, params ...any) (string, []any) {
+	return sql, nil
+}
+
 func (s *SlogContextAdapter) Trace(ctx context.Context, begin time.Time, fc func() (sql string, rowsAffected int64), err error) {
 	elapsed := time.Since(begin)
-	sql, rows := fc()
-
-	// Resolve the logger from the context.
 	l := s.getLogger(ctx)
+
+	isErr := err != nil && !errors.Is(err, gorm.ErrRecordNotFound)
+	isSlow := elapsed > s.SlowThreshold && s.SlowThreshold != 0
+	if !isErr && !isSlow && !l.Enabled(ctx, slog.LevelDebug) {
+		return
+	}
+
+	sql, rows := fc()
 
 	// Build attributes.
 	attrs := []any{
@@ -52,9 +63,9 @@ func (s *SlogContextAdapter) Trace(ctx context.Context, begin time.Time, fc func
 
 	// Log based on error/latency.
 	switch {
-	case err != nil && !errors.Is(err, gorm.ErrRecordNotFound):
+	case isErr:
 		l.ErrorContext(ctx, "gorm error", append(attrs, slog.Any("error", err))...)
-	case elapsed > s.SlowThreshold && s.SlowThreshold != 0:
+	case isSlow:
 		l.WarnContext(ctx, "gorm slow query", append(attrs, slog.Bool("slow", true))...)
 	default:
 		l.DebugContext(ctx, "gorm query", attrs...)

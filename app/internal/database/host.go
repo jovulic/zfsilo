@@ -66,24 +66,19 @@ type Host struct {
 	ByConfig    bool
 }
 
+// BeforeSave encrypts sensitive fields before persistence. If the subsequent
+// SQLite write fails, GORM skips AfterSave and the in-memory Host fields remain
+// encrypted, so callers must discard the struct on write errors.
 func (h *Host) BeforeSave(tx *gorm.DB) error {
-	return h.process(true)
-}
-
-func (h *Host) BeforeUpdate(tx *gorm.DB) error {
-	return h.process(true)
+	return h.process(tx, true)
 }
 
 func (h *Host) AfterSave(tx *gorm.DB) error {
-	return h.process(false)
-}
-
-func (h *Host) AfterUpdate(tx *gorm.DB) error {
-	return h.process(false)
+	return h.process(tx, false)
 }
 
 func (h *Host) AfterFind(tx *gorm.DB) error {
-	return h.process(false)
+	return h.process(tx, false)
 }
 
 func (h *Host) IQN() (string, error) {
@@ -122,8 +117,9 @@ func (h *Host) VolumeNQN(volumeID string) (string, error) {
 	return h.sanitize(value), nil
 }
 
-func (h *Host) process(encrypt bool) error {
-	if len(encryptionKey) == 0 {
+func (h *Host) process(tx *gorm.DB, encrypt bool) error {
+	key := encryptionKeyFromDB(tx)
+	if len(key) == 0 {
 		return nil
 	}
 
@@ -133,30 +129,31 @@ func (h *Host) process(encrypt bool) error {
 	}
 
 	var err error
-
-	{
-		if h.Key != "" {
-			h.Key, err = fn(h.Key)
-			if err != nil {
-				return err
-			}
+	newKey := h.Key
+	if h.Key != "" {
+		newKey, err = fn(h.Key, key)
+		if err != nil {
+			return err
 		}
 	}
 
-	{
-		conn := h.Connection.Data()
-		modified := false
-		if conn.Remote != nil && conn.Remote.Password != "" {
-			conn.Remote.Password, err = fn(conn.Remote.Password)
-			if err != nil {
-				return err
-			}
-			modified = true
+	conn := h.Connection.Data()
+	remoteModified := false
+	var newRemotePassword string
+	if conn.Remote != nil && conn.Remote.Password != "" {
+		newRemotePassword, err = fn(conn.Remote.Password, key)
+		if err != nil {
+			return err
 		}
+		remoteModified = true
+	}
 
-		if modified {
-			h.Connection = datatypes.NewJSONType(conn)
-		}
+	h.Key = newKey
+	if remoteModified {
+		remote := *conn.Remote
+		remote.Password = newRemotePassword
+		conn.Remote = &remote
+		h.Connection = datatypes.NewJSONType(conn)
 	}
 
 	return nil

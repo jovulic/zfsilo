@@ -3,9 +3,6 @@ package database
 
 import (
 	"crypto/sha256"
-	"database/sql/driver"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"time"
 
@@ -19,23 +16,6 @@ type VolumeOption struct {
 }
 
 type VolumeOptionList []VolumeOption
-
-// Value implements the driver.Valuer interface.
-func (vol *VolumeOptionList) Value() (driver.Value, error) {
-	if vol == nil {
-		return nil, nil
-	}
-	return json.Marshal(vol)
-}
-
-// Scan implements the sql.Scanner interface.
-func (vol *VolumeOptionList) Scan(value any) error {
-	bytes, ok := value.([]byte)
-	if !ok {
-		return errors.New("type assertion to []byte failed")
-	}
-	return json.Unmarshal(bytes, vol)
-}
 
 //go:generate stringer -type=VolumeMode -linecomment volume.go
 type VolumeMode int
@@ -107,24 +87,19 @@ type Volume struct {
 	TargetPaths   datatypes.JSONSlice[string]
 }
 
+// BeforeSave encrypts sensitive fields before persistence. If the subsequent
+// SQLite write fails, GORM skips AfterSave and the in-memory Volume fields
+// remain encrypted, so callers must discard the struct on write errors.
 func (v *Volume) BeforeSave(tx *gorm.DB) error {
-	return v.process(true)
-}
-
-func (v *Volume) BeforeUpdate(tx *gorm.DB) error {
-	return v.process(true)
+	return v.process(tx, true)
 }
 
 func (v *Volume) AfterSave(tx *gorm.DB) error {
-	return v.process(false)
-}
-
-func (v *Volume) AfterUpdate(tx *gorm.DB) error {
-	return v.process(false)
+	return v.process(tx, false)
 }
 
 func (v *Volume) AfterFind(tx *gorm.DB) error {
-	return v.process(false)
+	return v.process(tx, false)
 }
 
 func (v *Volume) IsPublished() bool {
@@ -173,8 +148,9 @@ func (v *Volume) DevicePathZFS() string {
 	return BuildDevicePathZFS(v.DatasetID)
 }
 
-func (v *Volume) process(encrypt bool) error {
-	if len(encryptionKey) == 0 {
+func (v *Volume) process(tx *gorm.DB, encrypt bool) error {
+	key := encryptionKeyFromDB(tx)
+	if len(key) == 0 {
 		return nil
 	}
 
@@ -183,49 +159,68 @@ func (v *Volume) process(encrypt bool) error {
 		fn = encryptString
 	}
 
-	{
-		transport := v.Transport.Data()
-		modified := false
-		if transport.ISCSI != nil {
-			if transport.ISCSI.TargetPassword != "" {
-				var err error
-				transport.ISCSI.TargetPassword, err = fn(transport.ISCSI.TargetPassword)
-				if err != nil {
-					return err
-				}
-				modified = true
-			}
-			if transport.ISCSI.InitiatorPassword != "" {
-				var err error
-				transport.ISCSI.InitiatorPassword, err = fn(transport.ISCSI.InitiatorPassword)
-				if err != nil {
-					return err
-				}
-				modified = true
-			}
-		}
-		if transport.NVMEOF != nil {
-			if transport.NVMEOF.TargetPassword != "" {
-				var err error
-				transport.NVMEOF.TargetPassword, err = fn(transport.NVMEOF.TargetPassword)
-				if err != nil {
-					return err
-				}
-				modified = true
-			}
-			if transport.NVMEOF.InitiatorPassword != "" {
-				var err error
-				transport.NVMEOF.InitiatorPassword, err = fn(transport.NVMEOF.InitiatorPassword)
-				if err != nil {
-					return err
-				}
-				modified = true
-			}
-		}
+	transport := v.Transport.Data()
+	var (
+		err            error
+		iscsiModified  bool
+		iscsiTarget    string
+		iscsiInitiator string
+		nvmeModified   bool
+		nvmeTarget     string
+		nvmeInitiator  string
+	)
 
-		if modified {
-			v.Transport = datatypes.NewJSONType(transport)
+	if transport.ISCSI != nil {
+		iscsiTarget = transport.ISCSI.TargetPassword
+		iscsiInitiator = transport.ISCSI.InitiatorPassword
+		if iscsiTarget != "" {
+			iscsiTarget, err = fn(iscsiTarget, key)
+			if err != nil {
+				return err
+			}
+			iscsiModified = true
 		}
+		if iscsiInitiator != "" {
+			iscsiInitiator, err = fn(iscsiInitiator, key)
+			if err != nil {
+				return err
+			}
+			iscsiModified = true
+		}
+	}
+	if transport.NVMEOF != nil {
+		nvmeTarget = transport.NVMEOF.TargetPassword
+		nvmeInitiator = transport.NVMEOF.InitiatorPassword
+		if nvmeTarget != "" {
+			nvmeTarget, err = fn(nvmeTarget, key)
+			if err != nil {
+				return err
+			}
+			nvmeModified = true
+		}
+		if nvmeInitiator != "" {
+			nvmeInitiator, err = fn(nvmeInitiator, key)
+			if err != nil {
+				return err
+			}
+			nvmeModified = true
+		}
+	}
+
+	if iscsiModified || nvmeModified {
+		if iscsiModified {
+			iscsi := *transport.ISCSI
+			iscsi.TargetPassword = iscsiTarget
+			iscsi.InitiatorPassword = iscsiInitiator
+			transport.ISCSI = &iscsi
+		}
+		if nvmeModified {
+			nvme := *transport.NVMEOF
+			nvme.TargetPassword = nvmeTarget
+			nvme.InitiatorPassword = nvmeInitiator
+			transport.NVMEOF = &nvme
+		}
+		v.Transport = datatypes.NewJSONType(transport)
 	}
 
 	return nil
