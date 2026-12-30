@@ -1,10 +1,13 @@
 package database_test
 
 import (
+	"context"
 	"testing"
 
 	"github.com/jovulic/zfsilo/app/internal/database"
 	"gorm.io/datatypes"
+	"gorm.io/driver/sqlite"
+	"gorm.io/gorm"
 )
 
 func TestHost_IQN(t *testing.T) {
@@ -160,5 +163,57 @@ func TestHost_VolumeNQN(t *testing.T) {
 				t.Errorf("Host.VolumeNQN() = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestHost_JSONExtractRoleType(t *testing.T) {
+	ctx := context.Background()
+	db, err := gorm.Open(sqlite.Open("file:host_json1_test?mode=memory&cache=shared"), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("failed to open in-memory database: %v", err)
+	}
+	if err := db.AutoMigrate(&database.Host{}); err != nil {
+		t.Fatalf("failed to migrate database: %v", err)
+	}
+
+	serverHost := &database.Host{
+		ID:   "hst_give",
+		Name: "hst_give",
+		Role: datatypes.NewJSONType(database.HostRole{
+			Type:   database.HostRoleTypeServer,
+			Server: &database.HostRoleServer{Endpoint: "give"},
+		}),
+		Connection: datatypes.NewJSONType(database.HostConnection{
+			Type:  database.HostConnectionTypeLocal,
+			Local: &database.HostConnectionLocal{},
+		}),
+	}
+	clientHost := &database.Host{
+		ID:   "hst_take",
+		Name: "hst_take",
+		Role: datatypes.NewJSONType(database.HostRole{
+			Type:   database.HostRoleTypeClient,
+			Client: &database.HostRoleClient{},
+		}),
+		Connection: datatypes.NewJSONType(database.HostConnection{
+			Type:  database.HostConnectionTypeLocal,
+			Local: &database.HostConnectionLocal{},
+		}),
+	}
+	if err := gorm.G[database.Host](db).Create(ctx, serverHost); err != nil {
+		t.Fatalf("failed to create server host: %v", err)
+	}
+	if err := gorm.G[database.Host](db).Create(ctx, clientHost); err != nil {
+		t.Fatalf("failed to create client host: %v", err)
+	}
+
+	hosts, err := gorm.G[*database.Host](db).
+		Where("json_extract(role, '$.type') = ?", database.HostRoleTypeServer).
+		Find(ctx)
+	if err != nil {
+		t.Fatalf("json_extract query failed: %v", err)
+	}
+	if len(hosts) != 1 || hosts[0].ID != "hst_give" {
+		t.Fatalf("got %d hosts %+v, want only hst_give", len(hosts), hosts)
 	}
 }

@@ -9,6 +9,12 @@
 # is embedded in `name` so dependency updates force a refetch instead of
 # silently reusing a stale store path. To force a refetch when `name` has not
 # changed, temporarily set `outputHash = pkgs.lib.fakeHash;` or pass `--rebuild`.
+#
+# Because go.sum does not checksum proxy `.info` files, upstream `.info` drift
+# on proxy.golang.org can cause outputHash mismatches on cacheless CI while warm
+# local stores keep passing. Also, pkgs.go.version is omitted from `name` to
+# avoid refetch churn on Go patch bumps, so verify flake.lock bumps affecting
+# pkgs.go locally with `--rebuild`.
 {
   lib,
   stdenv,

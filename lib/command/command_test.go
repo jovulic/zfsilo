@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -403,4 +404,31 @@ func TestRemoteExecutor(t *testing.T) {
 			t.Errorf("expected stdout %q, got %q", "hello ssh\n", result.Stdout)
 		}
 	})
+}
+
+func TestIsConnectionClosedErr(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "nil", err: nil, want: false},
+		{name: "io.EOF", err: io.EOF, want: true},
+		{name: "ECONNRESET", err: syscall.ECONNRESET, want: true},
+		{name: "EPIPE", err: syscall.EPIPE, want: true},
+		{name: "net.ErrClosed", err: net.ErrClosed, want: true},
+		{name: "wrapped io.EOF", err: fmt.Errorf("wrapped: %w", io.EOF), want: true},
+		{name: "wrapped ECONNRESET", err: fmt.Errorf("wrapped: %w", syscall.ECONNRESET), want: true},
+		{name: "wrapped EPIPE", err: fmt.Errorf("wrapped: %w", syscall.EPIPE), want: true},
+		{name: "wrapped net.ErrClosed", err: fmt.Errorf("wrapped: %w", net.ErrClosed), want: true},
+		{name: "context.Canceled", err: context.Canceled, want: false},
+		{name: "other error", err: errors.New("other error"), want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := command.IsConnectionClosedErr(tt.err); got != tt.want {
+				t.Errorf("IsConnectionClosedErr(%v) = %v, want %v", tt.err, got, tt.want)
+			}
+		})
+	}
 }

@@ -10,7 +10,7 @@ The repository needs consistent, pinned developer tooling across local shells, a
 ## Decision
 
 - Provide every tool (including Go, Buf, Wire, Goverter, `golangci-lint`, `nixfmt`, `alloy6`, `just` and `openspec` with telemetry disabled) from the root Nix flake dev shell for `x86_64-linux` and `aarch64-linux` loaded by `direnv`, as described in [SOURCE](../engineering/08_SOURCE.md#tooling) and [D-0012](0012-nix-delivery-and-microvm-stack.md).
-- Use `just check` as the single merge gate, warning on untracked files and running `nix flake check --option sandbox true` over deliverables (`api`, `app`, `app-img`, `csi`, `csi-img`), `api-gen-diff`, `fmt`, `openspec`, `buf-lint`, `go-test-{app,csi,lib}` and `go-lint-{app,csi,lib}`.
+- Use `just check` as the single merge gate, warning on untracked files and running `nix flake check --option sandbox true` over the flake checks listed in [SOURCE](../engineering/08_SOURCE.md#tooling).
 - Keep `just format` for formatting and `just model <name>` for running Alloy models, run `app` unit tests with `-tags "json1"` in `just test_short` (D-0005), and cover `api` (`buf lint` with `lint.ignore` on `src/gnostic`), `app`, `csi` and `lib` in `just lint`.
 - Manage behavioral changes with OpenSpec (`openspec/`), using fresh-subagent change reviews before apply and before archive, as described in [SOURCE](../engineering/08_SOURCE.md#change-reviews).
 - Keep the existing three-letter commit types from `release-please-config.json` and add `spc` for OpenSpec proposals and specs, keeping `spc` omitted from `release-please-config.json` so it stays hidden from `CHANGELOG.md`, as described in [SOURCE](../engineering/08_SOURCE.md#commits).

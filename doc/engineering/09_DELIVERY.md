@@ -21,13 +21,13 @@ All builds run hermetically inside the Nix sandbox without network access or `__
 
 ## Checks
 
-GitHub Actions workflow `.github/workflows/check.yaml` runs on push without a GitHub Actions Nix store cache (D-0012). It installs Nix and executes `nix flake check --option sandbox true`, building `api`, `app`, `app-img`, `csi` and `csi-img` and running `api-gen-diff`, `fmt`, `openspec`, `buf-lint`, `go-test-{app,csi,lib}` and `go-lint-{app,csi,lib}` as described in [SOURCE](08_SOURCE.md#tooling).
+GitHub Actions workflow `.github/workflows/check.yaml` runs on push without a GitHub Actions Nix store cache (D-0012). It installs Nix with `sandbox = true` and executes `nix flake check --option sandbox true`, running the flake checks listed in [SOURCE](08_SOURCE.md#tooling). The flake declares both `x86_64-linux` and `aarch64-linux`, while CI currently exercises `x86_64-linux` only.
 
 ## Releases
 
 Merging commits to `main` triggers `.github/workflows/release.yaml` using `release-please` configured by `release-please-config.json`. Commit types from [SOURCE](08_SOURCE.md#commits) drive version bumps in `version.txt` and changelog sections in `CHANGELOG.md`.
 
-The workflow serializes runs with a `concurrency` group so back-to-back merges cannot race tags. When a release is created, both the tag step and the publish job check out the release tag, and floating `v<major>` and `v<major>.<minor>` git tags are updated atomically alongside the exact `v<major>.<minor>.<patch>` tag. The publish job builds both OCI images with Nix sandboxing enabled (`sandbox = true`) and pushes them to `ghcr.io/jovulic/zfsilo` and `ghcr.io/jovulic/zfsilo-csi`, tagged with both `:<version>` and `:<version>-<shortRev>`.
+The workflow serializes runs with a `concurrency` group so back-to-back merges cannot race tags. When `release-please` creates the exact `v<major>.<minor>.<patch>` tag, both the tag step and the publish job check out that tag, and the tag step updates the floating `v<major>` and `v<major>.<minor>` git tags together in a single atomic force-push. The publish job builds both OCI images with Nix sandboxing enabled (`sandbox = true`) and pushes them to `ghcr.io/jovulic/zfsilo` and `ghcr.io/jovulic/zfsilo-csi`, tagged with both `:<version>` and `:<version>-<shortRev>`.
 
 ## Decisions
 

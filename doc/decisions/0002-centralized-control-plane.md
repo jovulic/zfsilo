@@ -14,7 +14,7 @@ Storage operations touch both ZFS `SERVER` Hosts and initiator `CLIENT` Hosts. E
 
 ## Code to change
 
-- Update CLI descriptions in `app/main.go`, `csi/main.go`, `flake.nix` and `api/src/zfsilo/v1/zfsilo.proto` that still describe ZFSilo as iSCSI-only instead of covering both iSCSI and NVMe-oF TCP.
+- Update CLI descriptions in `app/main.go`, `csi/main.go` and `api/src/zfsilo/v1/zfsilo.proto` that still describe ZFSilo as iSCSI-only instead of covering both iSCSI and NVMe-oF TCP.
 
 ## Why
 

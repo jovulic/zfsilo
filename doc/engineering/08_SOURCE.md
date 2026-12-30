@@ -30,7 +30,7 @@ The `openspec/` directory holds the exact behavioral specifications and change p
 
 Every tool comes from the Nix dev shell defined in `flake.nix` for `x86_64-linux` and `aarch64-linux` and pinned by `flake.lock` (D-0012). Running `direnv allow` loads the shell automatically via `.envrc`. Agents run local recipes through `nix develop -c just <recipe>`, while CI runs `nix flake check --option sandbox true` directly.
 
-The flake's `perSystem.checks` builds `api`, `app`, `app-img`, `csi` and `csi-img`, and runs `api-gen-diff`, `fmt`, `openspec`, `buf-lint`, `go-test-{app,csi,lib}` and `go-lint-{app,csi,lib}`. Nix flake checks read only git-tracked files, so new files must be staged with `git add` before running `just check`.
+The flake's `perSystem.checks` builds `api`, `app`, `app-img`, `csi` and `csi-img`, and runs `api-gen-diff`, `fmt`, `openspec`, `buf-lint`, `go-test-{app,csi,lib}` and `go-lint-{app,csi,lib}`. Nix flake checks read only git-tracked files, so new files must be staged with `git add` before running `just check`. Local enforcement of `--option sandbox true` relies on the Nix daemon configuration or membership in `trusted-users`.
 
 The dev shell provides Go, `buf`, `protoc-gen-go`, `protoc-gen-connect-go`, `protoc-gen-connect-openapi`, `wire`, `goverter`, `sqlite`, `golangci-lint`, `nixfmt`, `alloy6`, `just`, `openspec` (with telemetry disabled via `OPENSPEC_TELEMETRY=0`), `openssh`, `podman` and `toybox`. Formatting runs `nixfmt-tree` via `nix fmt` plus `go fmt` across all four Go modules.
 

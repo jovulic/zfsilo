@@ -26,7 +26,7 @@ flowchart LR
 
 ## Execution
 
-`ExecutorFactory` inspects `Host.Connection.Type` and builds either a `LocalExecutor` (`sh -c`, prefixed with `sudo` when `run_as_root` is true) or a `RemoteExecutor` (SSH client dialing `address:port` with `username` and `password`) (D-0003). Both satisfy `lib/command.Executor`. `RemoteExecutor` retries session creation once on `io.EOF` to handle dropped SSH connections.
+`ExecutorFactory` inspects `Host.Connection.Type` and builds either a `LocalExecutor` (`sh -c`, prefixed with `sudo` when `run_as_root` is true) or a `RemoteExecutor` (SSH client dialing `address:port` with `username` and `password`) (D-0003). Both satisfy `lib/command.Executor`. `RemoteExecutor` retries session creation once on closed-connection errors (`io.EOF`, `syscall.ECONNRESET`, `syscall.EPIPE` and `net.ErrClosed`) to handle dropped SSH connections.
 
 ## ZFS backing
 

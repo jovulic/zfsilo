@@ -25,7 +25,7 @@ Developer tooling such as the dev shell, `just` recipes, `nixosConfigurations.de
 ## Impact
 
 - Go lint, tests and formatting: `app/internal/command/mount/mount.go`, `app/internal/command/zfs/zfs.go`, `app/internal/converter/volume_test.go`, `app/internal/service/service_volume.go`, `app/justfile`, `csi/internal/service/util.go`, `lib/command/command.go`, `lib/cryptoutil/`, `lib/selfcert/`, `lib/genericutil/`, `lib/structutil/`, `{app,csi,lib}/.golangci.yaml`, `lib/justfile`.
-- API linting and generated outputs: `api/buf.yaml`, `api/justfile`, `api/gen/` (refreshed with pinned nixpkgs `protoc-gen-go`, `protoc-gen-connect-go` and `protoc-gen-connect-openapi`).
+- API linting and generated outputs: `api/buf.yaml`, `api/justfile`, `api/gen/` (refreshed with pinned nixpkgs `protoc-gen-go` and `protoc-gen-connect-go` plus `protoc-gen-connect-openapi` built via `pkgs.buildGoModule` in `api/default.nix`).
 - Nix packaging and flake checks: `flake.nix`, `nix/go-modules.nix` (new), `nix/buf-cache.nix` (new), `api/default.nix`, `app/default.nix`, `csi/default.nix`, `nix/stacks/dev/cluster.nix` (removed).
 - Task runner and CI: `justfile`, `.github/workflows/check.yaml`, `.github/workflows/release.yaml`.
 - Documents: `/doc/engineering/04_API.md`, `/doc/engineering/08_SOURCE.md`, `/doc/engineering/09_DELIVERY.md`, `/doc/decisions/0011-repository-tooling-and-commits.md`, `/doc/decisions/0012-nix-delivery-and-microvm-stack.md`, `/doc/decisions/README.md`, `/README.md`.
