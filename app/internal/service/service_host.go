@@ -200,7 +200,7 @@ func (s *HostService) CreateHost(ctx context.Context, req *connect.Request[zfsil
 		return nil, connect.NewError(connect.CodeUnknown, fmt.Errorf("failed to map host: %w", err))
 	}
 
-	err = s.database.Transaction(func(tx *gorm.DB) error {
+	err = s.database.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// Create database entry.
 		err := gorm.G[*database.Host](tx).Create(ctx, &hostdb)
 		if err != nil {
@@ -230,14 +230,49 @@ func (s *HostService) UpdateHost(ctx context.Context, req *connect.Request[zfsil
 	}
 	id := idValue.GetStringValue()
 
-	hostdb, err := gorm.G[*database.Host](s.database).Where("id = ?", id).First(ctx)
-	switch {
-	case err == nil:
-		// okay
-	case errors.Is(err, gorm.ErrRecordNotFound):
-		return nil, connect.NewError(connect.CodeNotFound, errors.New("host does not exist"))
-	default:
-		return nil, connect.NewError(connect.CodeUnknown, fmt.Errorf("failed to get host: %w", err))
+	var hostdb *database.Host
+	err := s.database.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var err error
+		hostdb, err = gorm.G[*database.Host](tx).Where("id = ?", id).First(ctx)
+		if err != nil {
+			return err
+		}
+
+		hostapi, err := s.converter.FromDBToAPI(hostdb)
+		if err != nil {
+			return connect.NewError(connect.CodeUnknown, fmt.Errorf("failed to map host: %w", err))
+		}
+
+		if err := applyHostUpdate(hostapi, req.Msg.Host); err != nil {
+			var errField *FieldTypeError
+			if errors.As(err, &errField) {
+				return connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("failed to update host: %w", errField))
+			}
+			return connect.NewError(connect.CodeUnknown, fmt.Errorf("failed to apply update to host: %w", err))
+		}
+
+		hostdb, err = s.converter.FromAPIToDB(hostapi)
+		if err != nil {
+			return connect.NewError(connect.CodeUnknown, fmt.Errorf("failed to map host: %w", err))
+		}
+
+		rows, err := gorm.G[*database.Host](tx).Select("*").Omit("create_time").Updates(ctx, hostdb) //nolint:unqueryvet // GORM Select("*") includes zero-value fields in UPDATE.
+		if err != nil {
+			return fmt.Errorf("failed to update host in database: %w", err)
+		}
+		if rows == 0 {
+			return gorm.ErrRecordNotFound
+		}
+		return nil
+	})
+	if err != nil {
+		if code := connect.CodeOf(err); code != connect.CodeUnknown {
+			return nil, err
+		}
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, connect.NewError(connect.CodeNotFound, errors.New("host does not exist"))
+		}
+		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("failed to update host: %w", err))
 	}
 
 	hostapi, err := s.converter.FromDBToAPI(hostdb)
@@ -245,56 +280,41 @@ func (s *HostService) UpdateHost(ctx context.Context, req *connect.Request[zfsil
 		return nil, connect.NewError(connect.CodeUnknown, fmt.Errorf("failed to map host: %w", err))
 	}
 
-	err = applyHostUpdate(hostapi, req.Msg.Host)
-	if err != nil {
-		var errField *FieldTypeError
-		if errors.As(err, &errField) {
-			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("failed to update host: %w", errField))
-		}
-		return nil, connect.NewError(connect.CodeUnknown, fmt.Errorf("failed to apply update to host: %w", err))
-	}
-
-	hostdb, err = s.converter.FromAPIToDB(hostapi)
-	if err != nil {
-		return nil, connect.NewError(connect.CodeUnknown, fmt.Errorf("failed to map host: %w", err))
-	}
-
-	_, err = gorm.G[*database.Host](s.database).Updates(ctx, hostdb)
-	if err != nil {
-		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("failed to update host in database: %w", err))
-	}
-
 	return connect.NewResponse(&zfsilov1.UpdateHostResponse{Host: hostapi}), nil
 }
 
 func (s *HostService) DeleteHost(ctx context.Context, req *connect.Request[zfsilov1.DeleteHostRequest]) (*connect.Response[zfsilov1.DeleteHostResponse], error) {
-	hostdb, err := gorm.G[*database.Host](s.database).Where("id = ?", req.Msg.Id).First(ctx)
-	switch {
-	case err == nil:
-		// okay
-	case errors.Is(err, gorm.ErrRecordNotFound):
-		return nil, connect.NewError(connect.CodeNotFound, errors.New("host does not exist"))
-	default:
-		return nil, connect.NewError(connect.CodeUnknown, fmt.Errorf("failed to get host: %w", err))
-	}
-
-	// Check if host is referenced by any volumes.
-	count, err := gorm.G[*database.Volume](s.database).Where("server_host = ? OR client_host = ?", hostdb.Name, hostdb.Name).Count(ctx, "id")
-	if err != nil {
-		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("failed to check volume references: %w", err))
-	}
-	if count > 0 {
-		return nil, connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("host is still referenced by %d volumes", count))
-	}
-
-	err = s.database.Transaction(func(tx *gorm.DB) error {
-		_, err = gorm.G[*database.Host](tx).Where("id = ?", req.Msg.Id).Delete(ctx)
+	err := s.database.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		hostdb, err := gorm.G[*database.Host](tx).Where("id = ?", req.Msg.Id).First(ctx)
 		if err != nil {
 			return err
+		}
+
+		// Check if host is referenced by any volumes.
+		count, err := gorm.G[*database.Volume](tx).Where("server_host = ? OR client_host = ?", hostdb.Name, hostdb.Name).Count(ctx, "id")
+		if err != nil {
+			return fmt.Errorf("failed to check volume references: %w", err)
+		}
+		if count > 0 {
+			return connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("host is still referenced by %d volumes", count))
+		}
+
+		rows, err := gorm.G[*database.Host](tx).Where("id = ?", req.Msg.Id).Delete(ctx)
+		if err != nil {
+			return err
+		}
+		if rows == 0 {
+			return gorm.ErrRecordNotFound
 		}
 		return nil
 	})
 	if err != nil {
+		if code := connect.CodeOf(err); code != connect.CodeUnknown {
+			return nil, err
+		}
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, connect.NewError(connect.CodeNotFound, errors.New("host does not exist"))
+		}
 		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("failed to delete host: %w", err))
 	}
 
