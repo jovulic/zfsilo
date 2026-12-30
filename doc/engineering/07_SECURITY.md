@@ -36,7 +36,7 @@ Commands are executed via shell templates under `app/internal/command/` (EP-02),
 
 ## Audit
 
-Both `app` and `csi` attach a ULID `requestId` and procedure or method name to every RPC using `slog` structured logging. In `app`, the auth interceptor also attaches the authenticated `identity`. Start time, completion or error status and duration are recorded for every call. No separate audit log table or long-term retention store exists.
+Both `app` and `csi` attach a ULID `requestId` and procedure or method name to every RPC using `slog` structured logging. In `app`, the auth interceptor also attaches the authenticated `identity`. Start time, completion or error status and duration are recorded for every call. SQLite query trace logs omit bind parameters so encryption salts and unencrypted credentials never appear in logs, as [D-0005](../decisions/0005-sqlite-gorm-field-encryption.md) records (C-04). No separate audit log table or long-term retention store exists.
 
 ## Decisions
 

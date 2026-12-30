@@ -9,20 +9,32 @@ The `app` control plane needs persistent storage for `Host` records, `Volume` li
 
 ## Decision
 
-- Use embedded SQLite through GORM compiled with the `json1` build tag, storing structured fields as JSON columns and migrating on startup via `AutoMigrate`, as described in [STORAGE](../engineering/05_STORAGE.md).
-- Encrypt sensitive fields in GORM hooks using Argon2id key derivation (with a 16-byte random salt persisted in `system_settings`) and AES-256-GCM, clearing plaintext byte slices on return, as described in [SECURITY](../engineering/07_SECURITY.md#encryption).
-
-## Code to change
-
-- `app/internal/database/host.go` and `volume.go` register both `BeforeSave` and `BeforeUpdate` (and both `AfterSave` and `AfterUpdate`), causing double encryption or decryption during GORM update flows.
-- `gorm.G[T].Updates(ctx, struct)` in `app/internal/service/service_volume.go` skips zero-value struct fields (`""` and empty slices), failing to clear `ClientHost`, `StagingPath` or `TargetPaths` during disconnect, unstage and unmount.
+- Use embedded SQLite through GORM compiled with the `json1` build tag, storing structured fields as JSON columns and running transactional `AutoMigrate` on startup, as described in [STORAGE](../engineering/05_STORAGE.md).
+- Append default query parameters directly to the raw DSN (`_busy_timeout=5000`, `_journal_mode=WAL`, `_txlock=immediate` for `BEGIN IMMEDIATE`, and `_foreign_keys=on`) while preserving caller parameters verbatim. Reject empty pragma values, conflicting canonical and alias keys, or URI fragments. Cap in-memory DSNs to a single open connection before initialization. Note `_foreign_keys=on` enforces declared SQLite foreign keys only, while application transactions enforce C-05.
+- Encrypt sensitive fields in single-pass GORM `BeforeSave`, `AfterSave` and `AfterFind` hooks (without `BeforeUpdate` or `AfterUpdate`) using Argon2id key derivation (with a random salt of at least 16 bytes persisted in `system_settings` via conflict-safe insert) and AES-256-GCM, clearing plaintext byte slices on return, as described in [SECURITY](../engineering/07_SECURITY.md#encryption).
+- Scope the derived key per `*gorm.DB` through a one-time immutable `gorm.Plugin` (`InitCrypto` rejects re-initialization). Stage field mutations atomically in local variables with cloned nested struct pointers so partial errors never mix plaintext and ciphertext.
+- Strip SQL trace bind parameters via `gorm.ParamsFilter` while retaining parameterized SQL on error and slow-query warning logs.
+- Persist zero-value updates through `Select("*").Omit("create_time").Updates(...)` (and explicit mutable-column `Select` in `UpdateVolume`) while checking `rowsAffected == 0`, preserving `create_time` and avoiding `db.Save` upserts.
 
 ## Why
 
 - Not recorded for choosing SQLite, GORM, Argon2id or AES-256-GCM specifically.
+- Raw DSN defaults apply consistently to every pooled connection without reordering caller text, and `_txlock=immediate` avoids read-to-write upgrade lock errors in WAL mode.
+- Capping in-memory DSNs to one open connection avoids split anonymous databases and shared-cache locking errors.
+- A one-time immutable plugin matches startup-only key loading while isolating separate database handles cleanly.
+- `Select("*").Omit("create_time").Updates(...)` persists cleared fields, runs struct encryption hooks on the updated value, preserves creation timestamps and never performs unhooked inserts.
+- `ParamsFilter` keeps encryption salts and unencrypted credentials out of structured SQL logs without losing error or slow-query diagnostics.
+
+## Options considered
+
+- **Post-open `PRAGMA` statements or `url.Values.Encode()` DSN rewriting.** Rejected because per-connection pragmas miss pooled connections, `_txlock=immediate` cannot be set by a `PRAGMA`, and `Encode()` reorders or re-encodes caller parameters.
+- **`db.Save` or column-map updates.** Rejected because GORM's `Save` falls back to an unhooked `Create` on zero affected rows (risking plaintext inserts), and column maps bypass struct encryption hooks.
+- **Package-global encryption key or mutable runtime key rotation.** Rejected because global state leaks across database instances and secret rotation already requires restarting `app`.
 
 ## Consequences
 
-- Running `app` requires only one writable path for SQLite (or in-memory DSN for testing) plus `database.encryptionKey`.
+- Running `app` requires a writable local directory on a local filesystem for SQLite WAL sidecar files (`-wal` and `-shm`), or an in-memory DSN for testing, plus `database.encryptionKey`.
+- If a write fails after `BeforeSave` encrypts fields in place, GORM skips `AfterSave` and the in-memory struct remains encrypted, so callers discard failed structs immediately.
+- `_txlock=immediate` acquires write locks at transaction start, increasing contention when long transactions wrap host OS commands until lifecycle handlers run database transactions separately from OS execution.
 - Losing the SQLite file or `encryptionKey` renders stored credentials unrecoverable.
 - Schema changes beyond additive columns require manual migration steps because there are no versioned SQL migration files.

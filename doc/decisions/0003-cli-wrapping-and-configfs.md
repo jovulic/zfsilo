@@ -16,7 +16,6 @@ ZFSilo must manage ZFS volumes, iSCSI targets, NVMe-oF TCP targets, initiator se
 
 - `lib/command.RemoteExecutor` stores `RunAsRoot` but never prepends `sudo` when running remote commands.
 - `app/internal/command.ExecutorFactory.BuildExecutor` creates a fresh `RemoteExecutor` per call without pooling or calling `Shutdown`, leaking SSH connections.
-- `app/internal/converter/iface/host.go` (`ConvertHostConnectionFromAPIToDB`) dereferences a nil `dest.Local` pointer for `LOCAL` Host connections.
 
 ## Why
 

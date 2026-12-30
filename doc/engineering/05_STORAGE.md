@@ -28,11 +28,11 @@ The `volumes` table stores provisioned [Volumes](03_DOMAIN.md#storage) and their
 | `vol_pgdata` | `volumes/vol_pgdata` | `tank/vol_pgdata` | `FILESYSTEM` | `10737418240` | `MOUNTED` | `hosts/hst_give` | `hosts/hst_take` |
 | `vol_cache` | `volumes/vol_cache` | `tank/vol_cache` | `BLOCK` | `1073741824` | `INITIAL` | `hosts/hst_give` | `` |
 
-The `system_settings` table stores key-value metadata, currently the 16-byte random `encryption_salt` generated on first start. GORM lifecycle hooks encrypt secret fields before writing and decrypt them after writing or reading (C-04). Query filters on JSON fields use SQLite `json_extract` (enabled by the `json1` build tag).
+The `system_settings` table stores key-value metadata, currently the 16-byte random `encryption_salt` generated on first start. File-backed SQLite databases open in WAL mode with immediate write transactions. GORM lifecycle hooks encrypt secret fields before writing and decrypt them after writing or reading using an encryption key scoped per database instance (C-04). Full-column updates persist cleared zero-value fields while preserving creation timestamps, as [D-0005](../decisions/0005-sqlite-gorm-field-encryption.md) records. Query filters on JSON fields use SQLite `json_extract` (enabled by the `json1` build tag).
 
 ## Migrations
 
-On startup, `app` runs GORM `AutoMigrate` for `system_settings` (during crypto initialization) and then for `hosts` and `volumes`. There are no separate versioned SQL migration files. Additive column changes apply automatically on restart, while destructive renames or type changes require manual migration or database recreation.
+On startup, `app` runs transactional GORM `AutoMigrate` for `system_settings` (during crypto initialization) and then for `hosts` and `volumes`. There are no separate versioned SQL migration files. Additive column changes apply automatically on restart, while destructive renames or type changes require manual migration or database recreation.
 
 ## Retention
 
@@ -40,7 +40,7 @@ Host and Volume records persist indefinitely until deleted through the API (C-06
 
 ## Recovery
 
-When `app` restarts or a Linux Host loses transient OS state (such as target exports, initiator logins or mounts), calling `SyncVolume` or `SyncVolumes` rebuilds host OS state to match SQLite (EP-05). Operators are responsible for backing up the SQLite database file and retaining the matching `database.encryptionKey`. Losing either the database or its encryption key prevents ZFSilo from decrypting stored credentials or reconciling existing Volumes.
+When `app` restarts or a Linux Host loses transient OS state (such as target exports, initiator logins or mounts), calling `SyncVolume` or `SyncVolumes` rebuilds host OS state to match SQLite (EP-05). File-backed WAL databases require a writable local directory on a local filesystem for SQLite sidecar files (`-wal` and `-shm`). Operators should take consistent snapshot backups rather than copying only the main database file mid-write, and retain the matching `database.encryptionKey`. Losing either the database or its encryption key prevents ZFSilo from decrypting stored credentials or reconciling existing Volumes.
 
 ## Decisions
 

@@ -15,7 +15,6 @@ Earlier documentation claimed ZFSilo used `lib/try` for reversible multi-step OS
 
 ## Code to change
 
-- `UnpublishVolume` in `app/internal/service/service_volume.go` clears `volumedb.ServerHost = ""`, violating C-06 and preventing `DeleteVolume` from destroying the Zvol.
 - `DisconnectVolume` in `app/internal/service/service_volume.go` rejects `MOUNTED` volumes but fails to reject `STAGED` volumes, risking disconnecting a mounted staging filesystem.
 - `VolumeSyncer` in `app/internal/service/sync.go` reads `publishHost.Connection.Data().Remote.Address` instead of `Host.Role.Server.Endpoint` (which panics on `LOCAL` Hosts), and `syncMount` attempts to mount `TargetPaths` even when `!volumedb.IsMounted()`.
 - Remove the unused `lib/try` package.
