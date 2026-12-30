@@ -12,6 +12,7 @@ import (
 	converteriface "github.com/jovulic/zfsilo/app/internal/converter/iface"
 	"github.com/jovulic/zfsilo/app/internal/database"
 	structpb "google.golang.org/protobuf/types/known/structpb"
+	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
 
@@ -238,12 +239,13 @@ func (s *HostService) UpdateHost(ctx context.Context, req *connect.Request[zfsil
 			return err
 		}
 
-		hostapi, err := s.converter.FromDBToAPI(hostdb)
-		if err != nil {
-			return connect.NewError(connect.CodeUnknown, fmt.Errorf("failed to map host: %w", err))
+		scratch := &zfsilov1.Host{
+			Connection: converteriface.ConvertHostConnectionFromDBToAPI(hostdb.Connection),
+			Ids:        []string(hostdb.Identifiers),
+			Key:        hostdb.Key,
 		}
 
-		if err := applyHostUpdate(hostapi, req.Msg.Host); err != nil {
+		if err := applyHostUpdate(scratch, req.Msg.Host); err != nil {
 			var errField *FieldTypeError
 			if errors.As(err, &errField) {
 				return connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("failed to update host: %w", errField))
@@ -251,12 +253,35 @@ func (s *HostService) UpdateHost(ctx context.Context, req *connect.Request[zfsil
 			return connect.NewError(connect.CodeUnknown, fmt.Errorf("failed to apply update to host: %w", err))
 		}
 
-		hostdb, err = s.converter.FromAPIToDB(hostapi)
-		if err != nil {
-			return connect.NewError(connect.CodeUnknown, fmt.Errorf("failed to map host: %w", err))
+		var (
+			firstCol  string
+			extraCols []any
+		)
+		addCol := func(col string) {
+			if firstCol == "" {
+				firstCol = col
+			} else {
+				extraCols = append(extraCols, col)
+			}
+		}
+		fields := req.Msg.Host.GetFields()
+		if _, ok := fields["connection"]; ok {
+			hostdb.Connection = converteriface.ConvertHostConnectionFromAPIToDB(scratch.Connection)
+			addCol("connection")
+		}
+		if _, ok := fields["ids"]; ok {
+			hostdb.Identifiers = datatypes.NewJSONSlice(scratch.Ids)
+			addCol("identifiers")
+		}
+		if _, ok := fields["key"]; ok {
+			hostdb.Key = scratch.Key
+			addCol("key")
+		}
+		if firstCol == "" {
+			return nil
 		}
 
-		rows, err := gorm.G[*database.Host](tx).Select("*").Omit("create_time").Updates(ctx, hostdb) //nolint:unqueryvet // GORM Select("*") includes zero-value fields in UPDATE.
+		rows, err := gorm.G[*database.Host](tx).Select(firstCol, extraCols...).Updates(ctx, hostdb)
 		if err != nil {
 			return fmt.Errorf("failed to update host in database: %w", err)
 		}
@@ -285,7 +310,7 @@ func (s *HostService) UpdateHost(ctx context.Context, req *connect.Request[zfsil
 
 func (s *HostService) DeleteHost(ctx context.Context, req *connect.Request[zfsilov1.DeleteHostRequest]) (*connect.Response[zfsilov1.DeleteHostResponse], error) {
 	err := s.database.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		hostdb, err := gorm.G[*database.Host](tx).Where("id = ?", req.Msg.Id).First(ctx)
+		hostdb, err := gorm.G[*database.Host](tx).Select("id", "name").Where("id = ?", req.Msg.Id).First(ctx)
 		if err != nil {
 			return err
 		}

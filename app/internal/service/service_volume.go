@@ -447,7 +447,7 @@ func (s *VolumeService) UpdateVolume(ctx context.Context, req *connect.Request[z
 }
 
 func (s *VolumeService) DeleteVolume(ctx context.Context, req *connect.Request[zfsilov1.DeleteVolumeRequest]) (*connect.Response[zfsilov1.DeleteVolumeResponse], error) {
-	volumedb, err := gorm.G[*database.Volume](s.database).Where("id = ?", req.Msg.Id).First(ctx)
+	volumedb, err := gorm.G[*database.Volume](s.database).Select("id", "status", "server_host", "dataset_id").Where("id = ?", req.Msg.Id).First(ctx)
 	switch {
 	case err == nil:
 		// okay

@@ -18,7 +18,7 @@ Configuration files carry sensitive fields wrapped in the `SecretValue` type, in
 
 ## Encryption
 
-When `database.encryptionKey` is non-empty, `app` generates or loads a 16-byte random salt stored in `system_settings` under `encryption_salt` and derives a 32-byte key using Argon2id (1 iteration, 64 MiB memory, 4 threads). Every sensitive stored field is encrypted with AES-256-GCM using a fresh random nonce, encoded as Base64, and the plaintext slice is cleared before returning (C-04).
+When `database.encryptionKey` is non-empty, `app` generates a 16-byte random salt on first start or loads a stored salt of at least 16 bytes from `system_settings` under `encryption_salt` and derives a 32-byte key using Argon2id (1 iteration, 64 MiB memory, 4 threads). Every sensitive stored field is encrypted with AES-256-GCM using a fresh random nonce, encoded as Base64, and the plaintext slice is cleared before returning (C-04).
 
 Encrypted fields include `Host.Key`, `Host.Connection.Remote.Password` and the target and initiator passwords inside `Volume.Transport`.
 

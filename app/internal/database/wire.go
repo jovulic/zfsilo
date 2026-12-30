@@ -58,6 +58,9 @@ func prepareSQLiteDSN(dsn string) (string, error) {
 	if strings.TrimSpace(base) == "" {
 		return "", errors.New("sqlite DSN must include a non-empty path")
 	}
+	if strings.HasPrefix(strings.ToLower(base), "file:") && !strings.HasPrefix(base, "file:") {
+		return "", errors.New("sqlite DSN file: URI prefix must be lowercase")
+	}
 
 	var missing []string
 	for _, spec := range defaultSQLitePragmas {
@@ -69,6 +72,12 @@ func prepareSQLiteDSN(dsn string) (string, error) {
 		}
 		if hasCanonical && hasAlias {
 			return "", fmt.Errorf("sqlite DSN cannot specify both %s and %s", spec.canonical, spec.alias)
+		}
+		if len(canonicalVals) > 1 {
+			return "", fmt.Errorf("sqlite DSN parameter %s must not be specified more than once", spec.canonical)
+		}
+		if len(aliasVals) > 1 {
+			return "", fmt.Errorf("sqlite DSN parameter %s must not be specified more than once", spec.alias)
 		}
 		if hasCanonical {
 			for _, v := range canonicalVals {
@@ -110,10 +119,10 @@ func isInMemorySQLiteDSN(dsn string) bool {
 		base = dsn[:pos]
 		query = dsn[pos+1:]
 	}
-	if base == ":memory:" || strings.HasPrefix(strings.ToLower(base), "file::memory:") {
+	if base == ":memory:" || strings.HasPrefix(base, "file::memory:") {
 		return true
 	}
-	if query != "" {
+	if strings.HasPrefix(base, "file:") && query != "" {
 		params, err := url.ParseQuery(query)
 		if err == nil && strings.EqualFold(params.Get("mode"), "memory") {
 			return true
@@ -148,7 +157,7 @@ func WireDatabase(
 		sqlDB.SetMaxOpenConns(1)
 	}
 
-	if err := InitCrypto(db, string(config.Database.EncryptionKey)); err != nil {
+	if err := InitCrypto(db.WithContext(ctx), string(config.Database.EncryptionKey)); err != nil {
 		_ = sqlDB.Close()
 		return nil, fmt.Errorf("failed to init encryption: %w", err)
 	}

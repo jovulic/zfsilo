@@ -64,6 +64,10 @@ func TestHostServicePersistence(t *testing.T) {
 	require.NoError(t, db.Raw("SELECT key FROM hosts WHERE id = ?", "hst_local").Scan(&rawKey).Error)
 	assert.NotEqual(t, "updated-key", rawKey)
 
+	var updatedDB database.Host
+	require.NoError(t, db.First(&updatedDB, "id = ?", "hst_local").Error)
+	assert.True(t, updatedResp.Msg.Host.UpdateTime.AsTime().Equal(updatedDB.UpdateTime))
+
 	clearPayload, err := structpb.NewStruct(map[string]any{
 		"id":  "hst_local",
 		"key": "",
@@ -80,6 +84,7 @@ func TestHostServicePersistence(t *testing.T) {
 	assert.Empty(t, reloaded.Key)
 	assert.Empty(t, reloaded.Identifiers)
 	assert.True(t, reloaded.CreateTime.Equal(createdTime))
+	assert.True(t, clearedResp.Msg.Host.UpdateTime.AsTime().Equal(reloaded.UpdateTime))
 
 	// Missing PK update and delete return NotFound without inserting a row.
 	missingPayload, err := structpb.NewStruct(map[string]any{"id": "hst_missing", "key": "nope"})
@@ -111,4 +116,84 @@ func TestHostServicePersistence(t *testing.T) {
 	require.NoError(t, db.Where("id = ?", "vol_ref").Delete(&database.Volume{}).Error)
 	_, err = svc.DeleteHost(ctx, connect.NewRequest(&zfsilov1.DeleteHostRequest{Id: "hst_local"}))
 	require.NoError(t, err)
+
+	t.Run("UpdateHost preserves unrecognized raw Role and Connection JSON", func(t *testing.T) {
+		rawRole := `{"type":"FUTURE_ROLE","future":{"x":1}}`
+		rawConn := `{"type":"FUTURE_CONN","future":{"y":2}}`
+		require.NoError(t, db.Create(&database.Host{
+			ID:   "hst_future",
+			Name: "hosts/hst_future",
+			Key:  "old-key",
+		}).Error)
+		require.NoError(t, db.Exec("UPDATE hosts SET role = ?, connection = ? WHERE id = ?", rawRole, rawConn, "hst_future").Error)
+
+		payload, err := structpb.NewStruct(map[string]any{
+			"id":  "hst_future",
+			"key": "new-key",
+		})
+		require.NoError(t, err)
+		resp, err := svc.UpdateHost(ctx, connect.NewRequest(&zfsilov1.UpdateHostRequest{Host: payload}))
+		require.NoError(t, err)
+		assert.Equal(t, "new-key", resp.Msg.Host.Key)
+
+		var gotRole, gotConn string
+		require.NoError(t, db.Raw("SELECT role FROM hosts WHERE id = ?", "hst_future").Scan(&gotRole).Error)
+		require.NoError(t, db.Raw("SELECT connection FROM hosts WHERE id = ?", "hst_future").Scan(&gotConn).Error)
+		assert.Equal(t, rawRole, gotRole)
+		assert.Equal(t, rawConn, gotConn)
+
+		// A no-op update with no mutable fields leaves the row untouched.
+		beforeNoop := resp.Msg.Host.UpdateTime.AsTime()
+		time.Sleep(10 * time.Millisecond)
+		noopPayload, err := structpb.NewStruct(map[string]any{"id": "hst_future"})
+		require.NoError(t, err)
+		noopResp, err := svc.UpdateHost(ctx, connect.NewRequest(&zfsilov1.UpdateHostRequest{Host: noopPayload}))
+		require.NoError(t, err)
+		assert.Equal(t, "new-key", noopResp.Msg.Host.Key)
+		assert.True(t, noopResp.Msg.Host.UpdateTime.AsTime().Equal(beforeNoop))
+		require.NoError(t, db.Raw("SELECT role FROM hosts WHERE id = ?", "hst_future").Scan(&gotRole).Error)
+		require.NoError(t, db.Raw("SELECT connection FROM hosts WHERE id = ?", "hst_future").Scan(&gotConn).Error)
+		assert.Equal(t, rawRole, gotRole)
+		assert.Equal(t, rawConn, gotConn)
+	})
+
+	t.Run("DeleteHost succeeds when ciphertext is corrupt", func(t *testing.T) {
+		require.NoError(t, db.Create(&database.Host{
+			ID:   "hst_corrupt",
+			Name: "hosts/hst_corrupt",
+			Key:  "will-corrupt",
+		}).Error)
+		require.NoError(t, db.Exec(
+			"UPDATE hosts SET key = ?, connection = ? WHERE id = ?",
+			"not-valid-base64!!!",
+			`{"type":"REMOTE","remote":{"password":"not-valid-base64!!!"}}`,
+			"hst_corrupt",
+		).Error)
+
+		_, err := svc.DeleteHost(ctx, connect.NewRequest(&zfsilov1.DeleteHostRequest{Id: "hst_corrupt"}))
+		require.NoError(t, err)
+
+		var count int64
+		require.NoError(t, db.Model(&database.Host{}).Where("id = ?", "hst_corrupt").Count(&count).Error)
+		assert.Equal(t, int64(0), count)
+	})
+
+	t.Run("DeleteHost returns error and retains Host when volume reference count fails", func(t *testing.T) {
+		subDB := openServiceTestDB(t)
+		subSvc := service.NewHostService(subDB, &converterimpl.HostConverterImpl{})
+		require.NoError(t, subDB.Create(&database.Host{
+			ID:   "hst_keep",
+			Name: "hosts/hst_keep",
+			Key:  "keep-key",
+		}).Error)
+		require.NoError(t, subDB.Exec("DROP TABLE volumes").Error)
+
+		_, err := subSvc.DeleteHost(ctx, connect.NewRequest(&zfsilov1.DeleteHostRequest{Id: "hst_keep"}))
+		require.Error(t, err)
+		assert.Equal(t, connect.CodeInternal, connect.CodeOf(err))
+
+		var count int64
+		require.NoError(t, subDB.Model(&database.Host{}).Where("id = ?", "hst_keep").Count(&count).Error)
+		assert.Equal(t, int64(1), count)
+	})
 }

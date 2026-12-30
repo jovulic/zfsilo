@@ -3,6 +3,8 @@ package service_test
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -97,7 +99,10 @@ func TestVolumeServicePersistence(t *testing.T) {
 					Name:          "volumes/" + tc.id,
 					DatasetID:     "tank/" + tc.id,
 					CapacityBytes: 1024 * 1024,
-					Status:        database.VolumeStatusINITIAL,
+					Status:        database.VolumeStatusPUBLISHED,
+					ClientHost:    "hosts/hst_take",
+					StagingPath:   "/mnt/stage",
+					TargetPaths:   datatypes.JSONSlice[string]{"/mnt/pod"},
 					Options: datatypes.NewJSONType(database.VolumeOptionList{
 						{Key: "compression", Value: "lz4"},
 					}),
@@ -107,6 +112,8 @@ func TestVolumeServicePersistence(t *testing.T) {
 
 				var beforeUpdate database.Volume
 				require.NoError(t, db.First(&beforeUpdate, "id = ?", tc.id).Error)
+				var rawTransportBefore string
+				require.NoError(t, db.Raw("SELECT transport FROM volumes WHERE id = ?", tc.id).Scan(&rawTransportBefore).Error)
 				time.Sleep(10 * time.Millisecond)
 
 				reqStruct, err := structpb.NewStruct(map[string]any{
@@ -125,22 +132,29 @@ func TestVolumeServicePersistence(t *testing.T) {
 				assert.Empty(t, resp.Msg.Volume.Options)
 				assert.True(t, resp.Msg.Volume.UpdateTime.AsTime().After(beforeUpdate.UpdateTime))
 
-				var rawOptions, rawTransport string
+				var rawOptions, rawTransportAfter string
 				require.NoError(t, db.Raw("SELECT options FROM volumes WHERE id = ?", tc.id).Scan(&rawOptions).Error)
-				require.NoError(t, db.Raw("SELECT transport FROM volumes WHERE id = ?", tc.id).Scan(&rawTransport).Error)
+				require.NoError(t, db.Raw("SELECT transport FROM volumes WHERE id = ?", tc.id).Scan(&rawTransportAfter).Error)
 				assert.Equal(t, "[]", rawOptions)
+				assert.Equal(t, rawTransportBefore, rawTransportAfter)
 				if tc.transport.ISCSI != nil {
-					assert.NotContains(t, rawTransport, "iscsi-target-pw")
-					assert.NotContains(t, rawTransport, "iscsi-init-pw")
+					assert.NotContains(t, rawTransportAfter, "iscsi-target-pw")
+					assert.NotContains(t, rawTransportAfter, "iscsi-init-pw")
 				} else {
-					assert.NotContains(t, rawTransport, "nvme-target-pw")
-					assert.NotContains(t, rawTransport, "nvme-init-pw")
+					assert.NotContains(t, rawTransportAfter, "nvme-target-pw")
+					assert.NotContains(t, rawTransportAfter, "nvme-init-pw")
 				}
 
 				var reloaded database.Volume
 				require.NoError(t, db.First(&reloaded, "id = ?", tc.id).Error)
 				assert.Equal(t, tc.transport, reloaded.Transport.Data())
 				assert.True(t, reloaded.CreateTime.Equal(beforeUpdate.CreateTime))
+				assert.True(t, resp.Msg.Volume.UpdateTime.AsTime().Equal(reloaded.UpdateTime))
+				assert.Equal(t, database.VolumeStatusPUBLISHED, reloaded.Status)
+				assert.Empty(t, reloaded.ServerHost)
+				assert.Equal(t, "hosts/hst_take", reloaded.ClientHost)
+				assert.Equal(t, "/mnt/stage", reloaded.StagingPath)
+				assert.Equal(t, datatypes.JSONSlice[string]{"/mnt/pod"}, reloaded.TargetPaths)
 			})
 		}
 
@@ -249,5 +263,112 @@ func TestVolumeServicePersistence(t *testing.T) {
 		case <-time.After(3 * time.Second):
 			t.Fatal("transaction-scoped getExecutorForHost deadlocked")
 		}
+	})
+
+	t.Run("UnpublishVolume keeps ServerHost pinned and clears Transport and Status", func(t *testing.T) {
+		subDB := openServiceTestDB(t)
+		subSvc := service.NewVolumeService(subDB, &converterimpl.VolumeConverterImpl{}, command.NewExecutorFactory(), nil)
+
+		binDir := t.TempDir()
+		stubPath := filepath.Join(binDir, "targetcli")
+		require.NoError(t, os.WriteFile(stubPath, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+		require.NoError(t, subDB.Create(&database.Host{
+			ID:          "hst_give",
+			Name:        "hosts/hst_give",
+			Identifiers: datatypes.NewJSONSlice([]string{"iqn.2006-01.org.linux-iscsi.give"}),
+			Role: datatypes.NewJSONType(database.HostRole{
+				Type:   database.HostRoleTypeServer,
+				Server: &database.HostRoleServer{Endpoint: "10.0.0.1"},
+			}),
+			Connection: datatypes.NewJSONType(database.HostConnection{
+				Type:  database.HostConnectionTypeLocal,
+				Local: &database.HostConnectionLocal{RunAsRoot: false},
+			}),
+		}).Error)
+
+		require.NoError(t, subDB.Create(&database.Volume{
+			ID:            "vol_unpub",
+			Name:          "volumes/vol_unpub",
+			DatasetID:     "tank/vol_unpub",
+			CapacityBytes: 1024 * 1024,
+			Status:        database.VolumeStatusPUBLISHED,
+			ServerHost:    "hosts/hst_give",
+			Transport: datatypes.NewJSONType(database.VolumeTransport{
+				Type: database.VolumeTransportTypeISCSI,
+				ISCSI: &database.VolumeTransportISCSI{
+					TargetAddress:  "10.0.0.1",
+					TargetIQN:      "iqn.2006-01.org.linux-iscsi.give:vol_unpub",
+					TargetPassword: "target-password",
+				},
+			}),
+		}).Error)
+
+		resp, err := subSvc.UnpublishVolume(ctx, connect.NewRequest(&zfsilov1.UnpublishVolumeRequest{
+			Id: "vol_unpub",
+		}))
+		require.NoError(t, err)
+		assert.Equal(t, zfsilov1.Volume_STATUS_INITIAL, resp.Msg.Volume.Status)
+		assert.Nil(t, resp.Msg.Volume.Transport)
+		require.NotNil(t, resp.Msg.Volume.ServerHost)
+		assert.Equal(t, "hosts/hst_give", *resp.Msg.Volume.ServerHost)
+
+		var reloaded database.Volume
+		require.NoError(t, subDB.First(&reloaded, "id = ?", "vol_unpub").Error)
+		assert.Equal(t, database.VolumeStatusINITIAL, reloaded.Status)
+		assert.Equal(t, database.VolumeTransportTypeUNSPECIFIED, reloaded.Transport.Data().Type)
+		assert.Equal(t, "hosts/hst_give", reloaded.ServerHost)
+
+		_, err = subSvc.PublishVolume(ctx, connect.NewRequest(&zfsilov1.PublishVolumeRequest{
+			Id:         "vol_unpub",
+			ServerHost: "hosts/hst_other",
+		}))
+		require.Error(t, err)
+		assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
+		assert.Contains(t, err.Error(), "already pinned")
+	})
+
+	t.Run("UnstageVolume preserves CodeNotFound when ClientHost is missing", func(t *testing.T) {
+		require.NoError(t, db.Create(&database.Volume{
+			ID:            "vol_unstage_missing_client",
+			Name:          "volumes/vol_unstage_missing_client",
+			DatasetID:     "tank/vol_unstage_missing_client",
+			CapacityBytes: 1024 * 1024,
+			Status:        database.VolumeStatusSTAGED,
+			ServerHost:    "hosts/hst_give",
+			ClientHost:    "hosts/hst_missing_client",
+			StagingPath:   "/mnt/stage",
+		}).Error)
+
+		_, err := svc.UnstageVolume(ctx, connect.NewRequest(&zfsilov1.UnstageVolumeRequest{
+			Id: "vol_unstage_missing_client",
+		}))
+		require.Error(t, err)
+		assert.Equal(t, connect.CodeNotFound, connect.CodeOf(err))
+	})
+
+	t.Run("DeleteVolume succeeds on INITIAL Volume with corrupt transport ciphertext", func(t *testing.T) {
+		require.NoError(t, db.Create(&database.Volume{
+			ID:            "vol_corrupt_del",
+			Name:          "volumes/vol_corrupt_del",
+			DatasetID:     "tank/vol_corrupt_del",
+			CapacityBytes: 1024 * 1024,
+			Status:        database.VolumeStatusINITIAL,
+		}).Error)
+		require.NoError(t, db.Exec(
+			"UPDATE volumes SET transport = ? WHERE id = ?",
+			`{"type":"ISCSI","iscsi":{"target_password":"not-valid-base64!!!"}}`,
+			"vol_corrupt_del",
+		).Error)
+
+		_, err := svc.DeleteVolume(ctx, connect.NewRequest(&zfsilov1.DeleteVolumeRequest{
+			Id: "vol_corrupt_del",
+		}))
+		require.NoError(t, err)
+
+		var count int64
+		require.NoError(t, db.Model(&database.Volume{}).Where("id = ?", "vol_corrupt_del").Count(&count).Error)
+		assert.Equal(t, int64(0), count)
 	})
 }

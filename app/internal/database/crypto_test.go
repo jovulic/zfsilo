@@ -147,9 +147,18 @@ func TestEncryption(t *testing.T) {
 			Type:  database.VolumeTransportTypeISCSI,
 			ISCSI: &iscsi,
 		})
+		shallowUpdated := vol.Transport.Data()
 		rows, err := gorm.G[*database.Volume](db).Select("*").Omit("create_time").Updates(ctx, vol) //nolint:unqueryvet // GORM Select("*") includes zero-value fields in UPDATE.
 		require.NoError(t, err)
 		assert.Equal(t, 1, rows)
+		assert.Equal(t, "target-secret-2", vol.Transport.Data().ISCSI.TargetPassword)
+		assert.Equal(t, "initiator-secret-2", vol.Transport.Data().ISCSI.InitiatorPassword)
+		assert.Equal(t, "target-secret-2", shallowUpdated.ISCSI.TargetPassword)
+		assert.Equal(t, "initiator-secret-2", shallowUpdated.ISCSI.InitiatorPassword)
+
+		require.NoError(t, db.Raw("SELECT transport FROM volumes WHERE id = ?", "vol-iscsi").Scan(&rawTransport).Error)
+		assert.NotContains(t, rawTransport, "target-secret-2")
+		assert.NotContains(t, rawTransport, "initiator-secret-2")
 
 		var retrieved database.Volume
 		require.NoError(t, db.First(&retrieved, "id = ?", "vol-iscsi").Error)
@@ -162,12 +171,21 @@ func TestEncryption(t *testing.T) {
 			Type:  database.VolumeTransportTypeISCSI,
 			ISCSI: &iscsi2,
 		})
+		shallowSaved := retrieved.Transport.Data()
 		require.NoError(t, db.Save(&retrieved).Error)
+		assert.Equal(t, "target-secret-3", retrieved.Transport.Data().ISCSI.TargetPassword)
+		assert.Equal(t, "initiator-secret-2", retrieved.Transport.Data().ISCSI.InitiatorPassword)
+		assert.Equal(t, "target-secret-3", shallowSaved.ISCSI.TargetPassword)
+		assert.Equal(t, "initiator-secret-2", shallowSaved.ISCSI.InitiatorPassword)
 
 		var reloaded database.Volume
 		require.NoError(t, db.First(&reloaded, "id = ?", "vol-iscsi").Error)
 		assert.Equal(t, "target-secret-3", reloaded.Transport.Data().ISCSI.TargetPassword)
 		assert.Equal(t, "initiator-secret-2", reloaded.Transport.Data().ISCSI.InitiatorPassword)
+
+		require.NoError(t, db.Raw("SELECT transport FROM volumes WHERE id = ?", "vol-iscsi").Scan(&rawTransport).Error)
+		assert.NotContains(t, rawTransport, "target-secret-3")
+		assert.NotContains(t, rawTransport, "initiator-secret-2")
 	})
 
 	t.Run("Volume NVMEOF create consecutive updates and reload", func(t *testing.T) {
@@ -183,8 +201,14 @@ func TestEncryption(t *testing.T) {
 				},
 			}),
 		}
+		shallowTransport := vol.Transport.Data()
 
 		require.NoError(t, db.Create(vol).Error)
+		assert.Equal(t, "nvme-target-1", vol.Transport.Data().NVMEOF.TargetPassword)
+		assert.Equal(t, "nvme-init-1", vol.Transport.Data().NVMEOF.InitiatorPassword)
+		assert.Equal(t, "nvme-target-1", shallowTransport.NVMEOF.TargetPassword)
+		assert.Equal(t, "nvme-init-1", shallowTransport.NVMEOF.InitiatorPassword)
+
 		var rawTransport string
 		require.NoError(t, db.Raw("SELECT transport FROM volumes WHERE id = ?", "vol-nvme").Scan(&rawTransport).Error)
 		assert.NotContains(t, rawTransport, "nvme-target-1")
@@ -197,17 +221,44 @@ func TestEncryption(t *testing.T) {
 			Type:   database.VolumeTransportTypeNVMEOF_TCP,
 			NVMEOF: &nvme,
 		})
+		shallowUpdated := vol.Transport.Data()
 		rows, err := gorm.G[*database.Volume](db).Select("*").Omit("create_time").Updates(ctx, vol) //nolint:unqueryvet // GORM Select("*") includes zero-value fields in UPDATE.
 		require.NoError(t, err)
 		assert.Equal(t, 1, rows)
+		assert.Equal(t, "nvme-target-2", vol.Transport.Data().NVMEOF.TargetPassword)
+		assert.Equal(t, "nvme-init-2", vol.Transport.Data().NVMEOF.InitiatorPassword)
+		assert.Equal(t, "nvme-target-2", shallowUpdated.NVMEOF.TargetPassword)
+		assert.Equal(t, "nvme-init-2", shallowUpdated.NVMEOF.InitiatorPassword)
 
-		var reloaded database.Volume
-		require.NoError(t, db.First(&reloaded, "id = ?", "vol-nvme").Error)
-		assert.Equal(t, "nvme-target-2", reloaded.Transport.Data().NVMEOF.TargetPassword)
-		assert.Equal(t, "nvme-init-2", reloaded.Transport.Data().NVMEOF.InitiatorPassword)
+		var retrieved database.Volume
+		require.NoError(t, db.First(&retrieved, "id = ?", "vol-nvme").Error)
+		assert.Equal(t, "nvme-target-2", retrieved.Transport.Data().NVMEOF.TargetPassword)
+		assert.Equal(t, "nvme-init-2", retrieved.Transport.Data().NVMEOF.InitiatorPassword)
 
 		require.NoError(t, db.Raw("SELECT transport FROM volumes WHERE id = ?", "vol-nvme").Scan(&rawTransport).Error)
 		assert.NotContains(t, rawTransport, "nvme-target-2")
+		assert.NotContains(t, rawTransport, "nvme-init-2")
+
+		nvme2 := *retrieved.Transport.Data().NVMEOF
+		nvme2.TargetPassword = "nvme-target-3"
+		retrieved.Transport = datatypes.NewJSONType(database.VolumeTransport{
+			Type:   database.VolumeTransportTypeNVMEOF_TCP,
+			NVMEOF: &nvme2,
+		})
+		shallowSaved := retrieved.Transport.Data()
+		require.NoError(t, db.Save(&retrieved).Error)
+		assert.Equal(t, "nvme-target-3", retrieved.Transport.Data().NVMEOF.TargetPassword)
+		assert.Equal(t, "nvme-init-2", retrieved.Transport.Data().NVMEOF.InitiatorPassword)
+		assert.Equal(t, "nvme-target-3", shallowSaved.NVMEOF.TargetPassword)
+		assert.Equal(t, "nvme-init-2", shallowSaved.NVMEOF.InitiatorPassword)
+
+		var reloaded database.Volume
+		require.NoError(t, db.First(&reloaded, "id = ?", "vol-nvme").Error)
+		assert.Equal(t, "nvme-target-3", reloaded.Transport.Data().NVMEOF.TargetPassword)
+		assert.Equal(t, "nvme-init-2", reloaded.Transport.Data().NVMEOF.InitiatorPassword)
+
+		require.NoError(t, db.Raw("SELECT transport FROM volumes WHERE id = ?", "vol-nvme").Scan(&rawTransport).Error)
+		assert.NotContains(t, rawTransport, "nvme-target-3")
 		assert.NotContains(t, rawTransport, "nvme-init-2")
 	})
 

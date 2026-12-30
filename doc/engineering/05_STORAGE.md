@@ -28,7 +28,7 @@ The `volumes` table stores provisioned [Volumes](03_DOMAIN.md#storage) and their
 | `vol_pgdata` | `volumes/vol_pgdata` | `tank/vol_pgdata` | `FILESYSTEM` | `10737418240` | `MOUNTED` | `hosts/hst_give` | `hosts/hst_take` |
 | `vol_cache` | `volumes/vol_cache` | `tank/vol_cache` | `BLOCK` | `1073741824` | `INITIAL` | `hosts/hst_give` | `` |
 
-The `system_settings` table stores key-value metadata, currently the 16-byte random `encryption_salt` generated on first start. File-backed SQLite databases open in WAL mode with immediate write transactions. GORM lifecycle hooks encrypt secret fields before writing and decrypt them after writing or reading using an encryption key scoped per database instance (C-04). Full-column updates persist cleared zero-value fields while preserving creation timestamps, as [D-0005](../decisions/0005-sqlite-gorm-field-encryption.md) records. Query filters on JSON fields use SQLite `json_extract` (enabled by the `json1` build tag).
+The `system_settings` table stores key-value metadata, currently the 16-byte random `encryption_salt` generated on first start. File-backed SQLite databases default to WAL mode with immediate write transactions. GORM lifecycle hooks encrypt secret fields before writing and decrypt them after writing or reading using an encryption key scoped per database instance (C-04). Updates select columns explicitly (all columns omitting `create_time`, or mutable columns only in `UpdateHost` and `UpdateVolume`) to persist cleared zero-value fields while preserving creation timestamps and unrelated columns, as [D-0005](../decisions/0005-sqlite-gorm-field-encryption.md) records. Query filters on JSON fields use SQLite `json_extract` (enabled by the `json1` build tag).
 
 ## Migrations
 

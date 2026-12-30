@@ -2,6 +2,7 @@ package database_test
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -42,9 +43,14 @@ func TestPrepareSQLiteDSN(t *testing.T) {
 			want:  "file::memory:?cache=shared&_busy_timeout=5000&_journal_mode=WAL&_txlock=immediate&_foreign_keys=on",
 		},
 		{
-			name:  "uppercase FILE memory",
-			input: "FILE::MEMORY:",
-			want:  "FILE::MEMORY:?_busy_timeout=5000&_journal_mode=WAL&_txlock=immediate&_foreign_keys=on",
+			name:    "uppercase FILE memory rejected",
+			input:   "FILE::MEMORY:",
+			wantErr: "file: URI prefix must be lowercase",
+		},
+		{
+			name:    "uppercase FILE mode memory rejected",
+			input:   "FILE:mydb?mode=memory",
+			wantErr: "file: URI prefix must be lowercase",
 		},
 		{
 			name:  "trailing question mark",
@@ -136,6 +142,21 @@ func TestPrepareSQLiteDSN(t *testing.T) {
 			input:   "app.db?_foreign_keys=on&_fk=off",
 			wantErr: "cannot specify both _foreign_keys and _fk",
 		},
+		{
+			name:    "duplicate canonical _foreign_keys rejected",
+			input:   "app.db?_foreign_keys=off&_foreign_keys=on",
+			wantErr: "_foreign_keys must not be specified more than once",
+		},
+		{
+			name:    "duplicate alias _fk rejected",
+			input:   "app.db?_fk=0&_fk=1",
+			wantErr: "_fk must not be specified more than once",
+		},
+		{
+			name:    "duplicate _txlock rejected",
+			input:   "app.db?_txlock=deferred&_txlock=immediate",
+			wantErr: "_txlock must not be specified more than once",
+		},
 	}
 
 	for _, tc := range tests {
@@ -160,7 +181,8 @@ func TestIsInMemorySQLiteDSN(t *testing.T) {
 		{":memory:", true},
 		{":memory:?cache=shared", true},
 		{"file::memory:?cache=shared", true},
-		{"FILE::MEMORY:?_busy_timeout=5000", true},
+		{"FILE::MEMORY:?_busy_timeout=5000", false},
+		{"app.db?mode=memory", false},
 		{"file:mydb?mode=memory&cache=shared", true},
 		{"file:mydb?mode=MEMORY", true},
 		{"/tmp/mode=memory.db", false},
@@ -261,17 +283,29 @@ func TestWireDatabasePragmasAndPool(t *testing.T) {
 		assert.Equal(t, 0, foreignKeys)
 	})
 
-	t.Run("in-memory DSN caps MaxOpenConns to 1", func(t *testing.T) {
-		var conf config.Config
-		conf.Database.DSN = "file:wire_mem_cap?mode=memory&cache=shared"
-		conf.Database.EncryptionKey = "test-key"
+	t.Run("in-memory DSN caps MaxOpenConns to 1 without creating disk files", func(t *testing.T) {
+		for _, dsn := range []string{
+			"file::memory:?cache=shared",
+			"file:mem_nodisk?mode=memory&cache=shared",
+		} {
+			t.Run(dsn, func(t *testing.T) {
+				t.Chdir(t.TempDir())
 
-		db, err := database.WireDatabase(ctx, conf)
-		require.NoError(t, err)
-		sqlDB, err := db.DB()
-		require.NoError(t, err)
-		t.Cleanup(func() { _ = sqlDB.Close() })
+				var conf config.Config
+				conf.Database.DSN = dsn
+				conf.Database.EncryptionKey = "test-key"
 
-		assert.Equal(t, 1, sqlDB.Stats().MaxOpenConnections)
+				db, err := database.WireDatabase(ctx, conf)
+				require.NoError(t, err)
+				sqlDB, err := db.DB()
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = sqlDB.Close() })
+
+				assert.Equal(t, 1, sqlDB.Stats().MaxOpenConnections)
+				entries, err := os.ReadDir(".")
+				require.NoError(t, err)
+				assert.Empty(t, entries)
+			})
+		}
 	})
 }

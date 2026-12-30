@@ -8,7 +8,7 @@
 
 `InitCrypto(db, secret)` SHALL act as one-time startup configuration per `*gorm.DB` (before concurrent queries begin), registering an immutable `"zfsilo:crypto"` GORM plugin once via `db.Use` (including registering an empty plugin when `secret == ""`). Re-calling `InitCrypto` on an already-initialized `*gorm.DB` SHALL return an error wrapping `gorm.ErrRegistered`, leaving the existing plugin key untouched. An uninitialized `*gorm.DB` (no registered plugin) SHALL behave as plaintext passthrough.
 
-`InitCrypto` SHALL persist a newly generated 16-byte `encryption_salt` using conflict tolerance (`OnConflict{DoNothing: true}` followed by re-reading into a fresh `SystemSetting` struct) and SHALL reject any stored `encryption_salt` shorter than 16 bytes on every code path.
+`InitCrypto` SHALL persist a newly generated 16-byte `encryption_salt` and run `AutoMigrate(&SystemSetting{})` inside `db.Transaction(...)`, using conflict tolerance (`OnConflict{DoNothing: true}` followed by re-reading into a fresh `SystemSetting` struct) and SHALL reject any stored `encryption_salt` shorter than 16 bytes on every code path. `WireDatabase` SHALL pass `db.WithContext(ctx)` into `InitCrypto` (keeping `InitCrypto`'s signature unchanged for direct callers without a `ctx`).
 
 `SlogContextAdapter` SHALL implement `gorm.ParamsFilter` returning `(sql, nil)` so SQL trace logs never interpolate `encryption_salt` or unencrypted credentials, and SHALL skip invoking `fc()` only when the event hits the disabled `DEBUG` branch so `ERROR` and slow-query `WARN` logs retain parameterized SQL and row counts.
 
@@ -44,11 +44,11 @@
 
 ### Requirement: Zero-value field persistence, pinned ServerHost, and missing-row safety
 
-`SyncHosts`, `UpdateHost`, and Volume lifecycle transition handlers SHALL persist zero-value fields (`""`, `false`, empty slices, and empty JSON values) using full-column updates that omit `create_time` (`Select("*").Omit("create_time").Updates(...)`), preserving `CreateTime` and refreshing `UpdateTime` ([STORAGE](/doc/engineering/05_STORAGE.md), [D-0005](/doc/decisions/0005-sqlite-gorm-field-encryption.md), C-06, J-01, J-03). Record updates SHALL NOT fall back to an unhooked insert when no row matches the primary key.
+`SyncHosts` and Volume lifecycle transition handlers SHALL persist zero-value fields (`""`, `false`, empty slices, and empty JSON values) using full-column updates that omit `create_time` (`Select("*").Omit("create_time").Updates(...)`), preserving `CreateTime` and refreshing `UpdateTime` ([STORAGE](/doc/engineering/05_STORAGE.md), [D-0005](/doc/decisions/0005-sqlite-gorm-field-encryption.md), C-06, J-01, J-03). `UpdateHost` SHALL run inside `s.database.WithContext(ctx).Transaction(...)` using a scratch `*zfsilov1.Host` populated from `ConvertHostConnectionFromDBToAPI`, `hostdb.Identifiers`, and `hostdb.Key`, copying back only fields present in `req.Msg.Host.GetFields()`, and updating only the mutable columns present in `req.Msg.Host.GetFields()` (`connection`, `identifiers`, `key`) via `Select` for `Updates(ctx, hostdb)` (skipping `Updates` when no mutable fields are provided) so unrecognized or partial `Role` and `Connection` JSON remain untouched while cleared mutable fields persist and `CreateTime` is preserved. Record updates SHALL NOT fall back to an unhooked insert when no row matches the primary key.
 
 `UnpublishVolume` SHALL NOT clear `volumedb.ServerHost`, and `PublishVolume` SHALL reject with `connect.CodeInvalidArgument` any attempt to publish an `INITIAL` Volume with a non-empty `ServerHost` to a different `SERVER` Host, keeping `ServerHost` pinned per C-06 and [D-0006](/doc/decisions/0006-volume-lifecycle-and-reconciliation.md).
 
-`UpdateHost` and `DeleteHost` SHALL execute their `First`, validation/reference `Count` (for `DeleteHost`, enforcing C-05), and write inside a single `s.database.WithContext(ctx).Transaction(...)`, mapping `rowsAffected == 0` to `connect.CodeNotFound`.
+`DeleteHost` and `DeleteVolume` SHALL select only non-secret columns (`id`, `name` for `DeleteHost` and `id`, `status`, `server_host`, `dataset_id` for `DeleteVolume`) so corrupt or stale-key ciphertext never blocks deletion. `DeleteHost` SHALL execute its `First`, Volume-reference `Count` (enforcing C-05), and `Delete` inside a single `s.database.WithContext(ctx).Transaction(...)`, mapping `rowsAffected == 0` to `connect.CodeNotFound`.
 
 Every `Updates` call in `HostService` and `VolumeService` SHALL check `rowsAffected == 0` and return `NotFound` (`gorm.ErrRecordNotFound` inside transactions, mapped to `connect.CodeNotFound` by all handlers including `UnpublishVolume`, `UnstageVolume`, and `UnmountVolume`) without executing OS mutations. `UnstageVolume` SHALL also preserve `connect.CodeOf(err)` before falling back to `connect.CodeInternal`.
 
@@ -62,9 +62,13 @@ Every `Updates` call in `HostService` and `VolumeService` SHALL check `rowsAffec
 - **WHEN** `UnpublishVolume` transitions a `PUBLISHED` Volume back to `INITIAL` and `PublishVolume` is subsequently called with a different `SERVER` Host
 - **THEN** `UnpublishVolume` persists `Transport` as `UNSPECIFIED` and `Status` as `INITIAL` while keeping `ServerHost` pinned, and `PublishVolume` rejects the different `SERVER` Host with `InvalidArgument`
 
-#### Scenario: Host updates persist cleared fields while preserving CreateTime
-- **WHEN** `UpdateHost` or `SyncHosts` clears `Host.Key` or `Host.Identifiers` or sets `RunAsRoot` to `false` on an existing `Host`
-- **THEN** the zeroed values are persisted in SQLite, `CreateTime` remains unchanged from creation, and `UpdateTime` is refreshed
+#### Scenario: Host updates persist cleared fields and preserve unrecognized Role or Connection JSON
+- **WHEN** `UpdateHost` or `SyncHosts` clears `Host.Key` or `Host.Identifiers` or sets `RunAsRoot` to `false` on an existing `Host`, or `UpdateHost` updates only `key` on a `Host` carrying unrecognized `Role` or `Connection` JSON
+- **THEN** the zeroed values are persisted in SQLite, `CreateTime` remains unchanged from creation, `UpdateTime` is refreshed, and unrecognized `Role` and `Connection` JSON columns remain unchanged
+
+#### Scenario: Deleting a Host or INITIAL Volume succeeds when ciphertext is corrupt
+- **WHEN** `DeleteHost` deletes an unreferenced `Host` with corrupt `key` or `connection` ciphertext, or `DeleteVolume` deletes an `INITIAL` `Volume` (`ServerHost == ""`) with corrupt `transport` ciphertext
+- **THEN** `AfterFind` does not block deletion and the row is deleted without error
 
 #### Scenario: Updating or deleting a missing primary key returns NotFound and inserts no row
 - **WHEN** `UpdateHost`, `DeleteHost`, `UpdateVolume`, or a lifecycle `Updates` call targets a `Host` or `Volume` ID that does not exist in SQLite
@@ -90,11 +94,11 @@ Every `Updates` call in `HostService` and `VolumeService` SHALL check `rowsAffec
 
 ### Requirement: SQLite connection configuration and transaction query hygiene
 
-`WireDatabase` SHALL validate the configured SQLite DSN (rejecting empty, whitespace-only, empty-path/`pos == 0`, `#fragment` URIs, malformed URL query strings, empty-valued pragma parameters `_busy_timeout`/`_timeout`/`_journal_mode`/`_journal`/`_foreign_keys`/`_fk`/`_txlock`, and conflicting canonical+alias pairs), preserve non-empty caller-supplied DSN text and ordering verbatim, and append missing defaults `_busy_timeout=5000`, `_journal_mode=WAL`, `_txlock=immediate`, and `_foreign_keys=on` using `?` when no query exists, no separator when ending in `?` or `&`, or `&` otherwise (EP-04, [STORAGE](/doc/engineering/05_STORAGE.md), [D-0005](/doc/decisions/0005-sqlite-gorm-field-encryption.md)). `_foreign_keys=on` enforces declared SQLite foreign keys only; application checks enforce C-05.
+`WireDatabase` SHALL validate the configured SQLite DSN (rejecting empty, whitespace-only, empty-path/`pos == 0`, `#fragment` URIs, non-lowercase `file:` URI prefixes, malformed URL query strings, empty-valued pragma parameters `_busy_timeout`/`_timeout`/`_journal_mode`/`_journal`/`_foreign_keys`/`_fk`/`_txlock`, duplicate pragma keys, and conflicting canonical+alias pairs), preserve non-empty caller-supplied DSN text and ordering verbatim, and append missing defaults `_busy_timeout=5000`, `_journal_mode=WAL`, `_txlock=immediate`, and `_foreign_keys=on` using `?` when no query exists, no separator when ending in `?` or `&`, or `&` otherwise (EP-04, [STORAGE](/doc/engineering/05_STORAGE.md), [D-0005](/doc/decisions/0005-sqlite-gorm-field-encryption.md)). `_foreign_keys=on` enforces declared SQLite foreign keys only; application checks enforce C-05.
 
-For in-memory SQLite DSNs (`base == ":memory:"`, case-insensitive `file::memory:` prefix, or parsed `mode=memory` case-insensitively), `WireDatabase` SHALL call `sqlDB.SetMaxOpenConns(1)` immediately after `gorm.Open`, before `InitCrypto` and `AutoMigrate`.
+For in-memory SQLite DSNs (`base == ":memory:"`, exact lowercase `file::memory:` prefix, or exact lowercase `file:` prefix with parsed `mode=memory` case-insensitively), `WireDatabase` SHALL call `sqlDB.SetMaxOpenConns(1)` immediately after `gorm.Open`, before `InitCrypto` and `AutoMigrate`.
 
-If `InitCrypto` or `AutoMigrate` fails after `gorm.Open`, `WireDatabase` SHALL close the underlying `*sql.DB` before returning the error.
+`WireDatabase` SHALL wrap startup `AutoMigrate(&Volume{}, &Host{})` in `db.WithContext(ctx).Transaction(...)`. If `InitCrypto` or `AutoMigrate` fails after `gorm.Open`, `WireDatabase` SHALL close the underlying `*sql.DB` before returning the error.
 
 `app` SHALL pass request context via `.WithContext(ctx)` into all `Transaction(...)` calls, and `VolumeService.getExecutorForHost` SHALL query the active transaction handle (`tx`) inside transactions (`s.database` outside).
 
@@ -106,13 +110,13 @@ If `InitCrypto` or `AutoMigrate` fails after `gorm.Open`, `WireDatabase` SHALL c
 - **WHEN** `WireDatabase` opens a DSN that specifies non-empty `_busy_timeout`, `_timeout`, `_journal_mode`, `_journal`, `_foreign_keys`, `_fk`, or `_txlock` (without supplying both a canonical name and its alias)
 - **THEN** caller-supplied text and ordering are preserved verbatim, live `PRAGMA` queries reflect the caller's values, and defaults are appended only for omitted parameters
 
-#### Scenario: Invalid, empty-valued, conflicting, or fragment DSN is rejected
-- **WHEN** `WireDatabase` is called with `""`, `"   "`, `"?_busy_timeout=1000"`, `"app.db#frag"`, malformed query encoding, an empty pragma value such as `"app.db?_foreign_keys="` or `"app.db?_fk="`, or conflicting canonical+alias keys such as `"app.db?_foreign_keys=on&_fk=off"`
+#### Scenario: Invalid, empty-valued, duplicate, conflicting, uppercase-file, or fragment DSN is rejected
+- **WHEN** `WireDatabase` is called with `""`, `"   "`, `"?_busy_timeout=1000"`, `"app.db#frag"`, `"FILE::MEMORY:"`, `"FILE:mydb?mode=memory"`, malformed query encoding, an empty pragma value such as `"app.db?_foreign_keys="` or `"app.db?_fk="`, duplicate pragma keys such as `"app.db?_foreign_keys=off&_foreign_keys=on"` or `"app.db?_txlock=deferred&_txlock=immediate"`, or conflicting canonical+alias keys such as `"app.db?_foreign_keys=on&_fk=off"`
 - **THEN** `WireDatabase` returns a non-nil error without opening a misconfigured database
 
 #### Scenario: In-memory DSN caps open connections before init and avoids transaction deadlock
-- **WHEN** `WireDatabase` opens an in-memory DSN (`:memory:`, `:memory:?cache=shared`, `file::memory:?cache=shared`, `FILE::MEMORY:`, or `file:name?mode=memory&cache=shared`)
-- **THEN** the underlying `*sql.DB` has `MaxOpenConns` set to `1` before `InitCrypto` and `AutoMigrate`, and `VolumeService` lifecycle transactions that call `getExecutorForHost` using `tx` complete without self-deadlock
+- **WHEN** `WireDatabase` opens an in-memory DSN (`:memory:`, `:memory:?cache=shared`, `file::memory:?cache=shared`, or `file:name?mode=memory&cache=shared`)
+- **THEN** the underlying `*sql.DB` has `MaxOpenConns` set to `1` before `InitCrypto` and `AutoMigrate`, no database files are created on disk, and `VolumeService` lifecycle transactions that call `getExecutorForHost` using `tx` complete without self-deadlock
 
 ### Requirement: Host and Volume model conversion safety and optional field semantics
 

@@ -9,12 +9,12 @@ The `app` control plane needs persistent storage for `Host` records, `Volume` li
 
 ## Decision
 
-- Use embedded SQLite through GORM compiled with the `json1` build tag, storing structured fields as JSON columns and running transactional `AutoMigrate` on startup, as described in [STORAGE](../engineering/05_STORAGE.md).
-- Append default query parameters directly to the raw DSN (`_busy_timeout=5000`, `_journal_mode=WAL`, `_txlock=immediate` for `BEGIN IMMEDIATE`, and `_foreign_keys=on`) while preserving caller parameters verbatim. Reject empty pragma values, conflicting canonical and alias keys, or URI fragments. Cap in-memory DSNs to a single open connection before initialization. Note `_foreign_keys=on` enforces declared SQLite foreign keys only, while application transactions enforce C-05.
+- Use embedded SQLite through GORM compiled with the `json1` build tag, storing structured fields as JSON columns and running transactional `AutoMigrate` on startup, as described in [STORAGE](../engineering/05_STORAGE.md). Transactional `AutoMigrate` prevents concurrent startup DDL races, and SQLite ignores GORM's `RunWithoutForeignKey` toggle inside an active transaction, which is safe while no declared foreign keys exist.
+- Append default query parameters directly to the raw DSN (`_busy_timeout=5000`, `_journal_mode=WAL`, `_txlock=immediate` for `BEGIN IMMEDIATE`, and `_foreign_keys=on`) while preserving caller parameters verbatim. Reject empty pragma values, duplicate pragma keys, conflicting canonical and alias keys, non-lowercase `file:` URI prefixes (matching `go-sqlite3`'s case-sensitive check), or URI fragments. Cap in-memory DSNs (requiring exact lowercase `file:` for URI forms) to a single open connection before initialization. Note `_foreign_keys=on` enforces declared SQLite foreign keys only, while application transactions enforce C-05.
 - Encrypt sensitive fields in single-pass GORM `BeforeSave`, `AfterSave` and `AfterFind` hooks (without `BeforeUpdate` or `AfterUpdate`) using Argon2id key derivation (with a random salt of at least 16 bytes persisted in `system_settings` via conflict-safe insert) and AES-256-GCM, clearing plaintext byte slices on return, as described in [SECURITY](../engineering/07_SECURITY.md#encryption).
 - Scope the derived key per `*gorm.DB` through a one-time immutable `gorm.Plugin` (`InitCrypto` rejects re-initialization). Stage field mutations atomically in local variables with cloned nested struct pointers so partial errors never mix plaintext and ciphertext.
 - Strip SQL trace bind parameters via `gorm.ParamsFilter` while retaining parameterized SQL on error and slow-query warning logs.
-- Persist zero-value updates through `Select("*").Omit("create_time").Updates(...)` (and explicit mutable-column `Select` in `UpdateVolume`) while checking `rowsAffected == 0`, preserving `create_time` and avoiding `db.Save` upserts.
+- Persist zero-value updates through `Select("*").Omit("create_time").Updates(...)` (and explicit mutable-column `Select` in `UpdateHost` and `UpdateVolume`) while checking `rowsAffected == 0`, preserving `create_time` and unrelated or unrecognized columns while avoiding `db.Save` upserts.
 
 ## Why
 
@@ -36,5 +36,6 @@ The `app` control plane needs persistent storage for `Host` records, `Volume` li
 - Running `app` requires a writable local directory on a local filesystem for SQLite WAL sidecar files (`-wal` and `-shm`), or an in-memory DSN for testing, plus `database.encryptionKey`.
 - If a write fails after `BeforeSave` encrypts fields in place, GORM skips `AfterSave` and the in-memory struct remains encrypted, so callers discard failed structs immediately.
 - `_txlock=immediate` acquires write locks at transaction start, increasing contention when long transactions wrap host OS commands until lifecycle handlers run database transactions separately from OS execution.
+- With `SetMaxOpenConns(1)` on `app/config.json`'s `file::memory:?cache=shared` DSN, concurrent reads also block for the full duration of an active write transaction.
 - Losing the SQLite file or `encryptionKey` renders stored credentials unrecoverable.
 - Schema changes beyond additive columns require manual migration steps because there are no versioned SQL migration files.
