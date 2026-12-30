@@ -36,7 +36,9 @@ func ConvertHostConnectionFromAPIToDB(source *zfsilov1.Host_Connection) datatype
 	dest := database.HostConnection{}
 	if local := source.GetLocal(); local != nil {
 		dest.Type = database.HostConnectionTypeLocal
-		dest.Local.RunAsRoot = local.RunAsRoot
+		dest.Local = &database.HostConnectionLocal{
+			RunAsRoot: local.RunAsRoot,
+		}
 	} else if remote := source.GetRemote(); remote != nil {
 		dest.Type = database.HostConnectionTypeRemote
 		dest.Remote = &database.HostConnectionRemote{
@@ -52,19 +54,24 @@ func ConvertHostConnectionFromAPIToDB(source *zfsilov1.Host_Connection) datatype
 
 func ConvertHostConnectionFromDBToAPI(source datatypes.JSONType[database.HostConnection]) *zfsilov1.Host_Connection {
 	data := source.Data()
-	dest := &zfsilov1.Host_Connection{}
 	switch data.Type {
 	case database.HostConnectionTypeLocal:
-		if data.Local != nil {
-			dest.Type = &zfsilov1.Host_Connection_Local_{
+		if data.Local == nil {
+			return nil
+		}
+		return &zfsilov1.Host_Connection{
+			Type: &zfsilov1.Host_Connection_Local_{
 				Local: &zfsilov1.Host_Connection_Local{
 					RunAsRoot: data.Local.RunAsRoot,
 				},
-			}
+			},
 		}
 	case database.HostConnectionTypeRemote:
-		if data.Remote != nil {
-			dest.Type = &zfsilov1.Host_Connection_Remote_{
+		if data.Remote == nil {
+			return nil
+		}
+		return &zfsilov1.Host_Connection{
+			Type: &zfsilov1.Host_Connection_Remote_{
 				Remote: &zfsilov1.Host_Connection_Remote{
 					Address:   data.Remote.Address,
 					Port:      data.Remote.Port,
@@ -72,10 +79,11 @@ func ConvertHostConnectionFromDBToAPI(source datatypes.JSONType[database.HostCon
 					Password:  data.Remote.Password,
 					RunAsRoot: data.Remote.RunAsRoot,
 				},
-			}
+			},
 		}
+	default:
+		return nil
 	}
-	return dest
 }
 
 func ConvertHostRoleFromAPIToDB(source *zfsilov1.Host_Role) datatypes.JSONType[database.HostRole] {
@@ -97,22 +105,28 @@ func ConvertHostRoleFromAPIToDB(source *zfsilov1.Host_Role) datatypes.JSONType[d
 
 func ConvertHostRoleFromDBToAPI(source datatypes.JSONType[database.HostRole]) *zfsilov1.Host_Role {
 	data := source.Data()
-	dest := &zfsilov1.Host_Role{}
 	switch data.Type {
 	case database.HostRoleTypeServer:
-		if data.Server != nil {
-			dest.Type = &zfsilov1.Host_Role_Server_{
+		if data.Server == nil {
+			return nil
+		}
+		return &zfsilov1.Host_Role{
+			Type: &zfsilov1.Host_Role_Server_{
 				Server: &zfsilov1.Host_Role_Server{
 					Endpoint: data.Server.Endpoint,
 				},
-			}
+			},
 		}
 	case database.HostRoleTypeClient:
-		if data.Client != nil {
-			dest.Type = &zfsilov1.Host_Role_Client_{
-				Client: &zfsilov1.Host_Role_Client{},
-			}
+		if data.Client == nil {
+			return nil
 		}
+		return &zfsilov1.Host_Role{
+			Type: &zfsilov1.Host_Role_Client_{
+				Client: &zfsilov1.Host_Role_Client{},
+			},
+		}
+	default:
+		return nil
 	}
-	return dest
 }

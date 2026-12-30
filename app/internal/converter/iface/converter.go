@@ -3,6 +3,7 @@
 package converteriface
 
 import (
+	"bytes"
 	"fmt"
 	"time"
 
@@ -12,14 +13,21 @@ import (
 )
 
 func ConvertFromJSONToStruct(source datatypes.JSON) (*structpb.Struct, error) {
+	trimmed := bytes.TrimSpace(source)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, nil
+	}
 	destination := &structpb.Struct{}
-	if err := destination.UnmarshalJSON(source); err != nil {
+	if err := destination.UnmarshalJSON(trimmed); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal %T to %T: %w", source, destination, err)
 	}
 	return destination, nil
 }
 
 func ConvertFromStructToJSON(source *structpb.Struct) (datatypes.JSON, error) {
+	if source == nil {
+		return nil, nil
+	}
 	json, err := source.MarshalJSON()
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal %T: %w", source, err)

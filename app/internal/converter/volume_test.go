@@ -1,12 +1,15 @@
 package converter_test
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
 	zfsilov1 "github.com/jovulic/zfsilo/api/gen/go/zfsilo/v1"
+	"github.com/jovulic/zfsilo/app/internal/converter/iface"
 	converter "github.com/jovulic/zfsilo/app/internal/converter/impl"
 	"github.com/jovulic/zfsilo/app/internal/database"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
@@ -122,5 +125,106 @@ func TestVolumeConversion(t *testing.T) {
 		// Compare the JSON content by unmarshalling or comparing the raw bytes.
 		require.JSONEq(t, string(dbVolume.Struct), string(actualDBVolume.Struct))
 		require.Equal(t, dbVolume.Options, actualDBVolume.Options)
+	})
+}
+
+func TestVolumeOptionalFieldsAndEdgeCases(t *testing.T) {
+	conv := converter.VolumeConverterImpl{}
+
+	t.Run("INITIAL volume maps empty optional fields and unset transport to nil while keeping Sparse", func(t *testing.T) {
+		for _, sparse := range []bool{false, true} {
+			for _, transport := range []database.VolumeTransport{
+				{},
+				{Type: database.VolumeTransportTypeUNSPECIFIED},
+				{Type: "UNKNOWN_PROTO"},
+			} {
+				dbVol := &database.Volume{
+					ID:        "vol_init",
+					Name:      "volumes/vol_init",
+					DatasetID: "tank/vol_init",
+					Sparse:    sparse,
+					Mode:      database.VolumeModeBLOCK,
+					Status:    database.VolumeStatusINITIAL,
+					Transport: datatypes.NewJSONType(transport),
+				}
+
+				apiVol, err := conv.FromDBToAPI(dbVol)
+				require.NoError(t, err)
+				assert.Nil(t, apiVol.Struct)
+				assert.Nil(t, apiVol.ServerHost)
+				assert.Nil(t, apiVol.ClientHost)
+				assert.Nil(t, apiVol.StagingPath)
+				assert.Nil(t, apiVol.Transport)
+				require.NotNil(t, apiVol.Sparse)
+				assert.Equal(t, sparse, *apiVol.Sparse)
+			}
+		}
+	})
+
+	t.Run("NVMEOF_TCP transport with nil nested pointer stays non-nil", func(t *testing.T) {
+		dbVol := &database.Volume{
+			ID:        "vol_nvme",
+			Transport: datatypes.NewJSONType(database.VolumeTransport{Type: database.VolumeTransportTypeNVMEOF_TCP}),
+		}
+
+		apiVol, err := conv.FromDBToAPI(dbVol)
+		require.NoError(t, err)
+		require.NotNil(t, apiVol.Transport)
+		assert.Equal(t, zfsilov1.Volume_TRANSPORT_NVMEOF_TCP, *apiVol.Transport)
+	})
+
+	t.Run("ConvertFromStructToJSON and ConvertFromJSONToStruct edge cases", func(t *testing.T) {
+		raw, err := converteriface.ConvertFromStructToJSON(nil)
+		require.NoError(t, err)
+		assert.Nil(t, raw)
+
+		for _, emptyInput := range []datatypes.JSON{nil, {}, []byte(""), []byte("  \n\t "), []byte("null"), []byte(" null ")} {
+			got, err := converteriface.ConvertFromJSONToStruct(emptyInput)
+			require.NoError(t, err)
+			assert.Nil(t, got)
+		}
+
+		emptyObj, err := converteriface.ConvertFromJSONToStruct(datatypes.JSON(`{}`))
+		require.NoError(t, err)
+		require.NotNil(t, emptyObj)
+		assert.Empty(t, emptyObj.Fields)
+
+		emptyJSON, err := converteriface.ConvertFromStructToJSON(emptyObj)
+		require.NoError(t, err)
+		assert.JSONEq(t, `{}`, string(emptyJSON))
+
+		populated, err := converteriface.ConvertFromJSONToStruct(datatypes.JSON(`{"a":"b"}`))
+		require.NoError(t, err)
+		require.NotNil(t, populated)
+		assert.Equal(t, "b", populated.Fields["a"].GetStringValue())
+
+		_, err = converteriface.ConvertFromJSONToStruct(datatypes.JSON(`{not-json`))
+		require.Error(t, err)
+	})
+
+	t.Run("ConvertVolumeOptionsFromAPIToDB marshals nil empty and all-nil slices as []", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			source []*zfsilov1.Volume_Option
+		}{
+			{name: "nil slice", source: nil},
+			{name: "empty slice", source: []*zfsilov1.Volume_Option{}},
+			{name: "only nil elements", source: []*zfsilov1.Volume_Option{nil, nil}},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got := converteriface.ConvertVolumeOptionsFromAPIToDB(tc.source)
+				assert.NotNil(t, got.Data())
+				assert.Empty(t, got.Data())
+
+				encoded, err := json.Marshal(got)
+				require.NoError(t, err)
+				assert.Equal(t, "[]", string(encoded))
+			})
+		}
+
+		mixed := converteriface.ConvertVolumeOptionsFromAPIToDB([]*zfsilov1.Volume_Option{nil, {Key: "compression", Value: "lz4"}, nil})
+		assert.Equal(t, database.VolumeOptionList{{Key: "compression", Value: "lz4"}}, mixed.Data())
 	})
 }

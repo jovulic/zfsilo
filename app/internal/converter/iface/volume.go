@@ -23,6 +23,9 @@ type VolumeConverter interface {
 	//goverter:map Mode | ConvertVolumeModeFromDBToAPI
 	//goverter:map Status | ConvertVolumeStatusFromDBToAPI
 	//goverter:map Transport | ConvertVolumeTransportFromDBToAPI
+	//goverter:map ServerHost | ConvertOptionalStringFromDBToAPI
+	//goverter:map ClientHost | ConvertOptionalStringFromDBToAPI
+	//goverter:map StagingPath | ConvertOptionalStringFromDBToAPI
 	FromDBToAPI(source *database.Volume) (*zfsilov1.Volume, error)
 	FromDBToAPIList(source []*database.Volume) ([]*zfsilov1.Volume, error)
 
@@ -37,9 +40,19 @@ type VolumeConverter interface {
 	FromAPIToDBList(source []*zfsilov1.Volume) ([]*database.Volume, error)
 }
 
+func ConvertOptionalStringFromDBToAPI(source string) *string {
+	if source == "" {
+		return nil
+	}
+	return &source
+}
+
 func ConvertVolumeOptionsFromAPIToDB(source []*zfsilov1.Volume_Option) datatypes.JSONType[database.VolumeOptionList] {
-	var destination database.VolumeOptionList
+	destination := make(database.VolumeOptionList, 0, len(source))
 	for _, item := range source {
+		if item == nil {
+			continue
+		}
 		destination = append(destination, database.VolumeOption{
 			Key:   item.Key,
 			Value: item.Value,
@@ -94,16 +107,16 @@ func ConvertVolumeTransportFromAPIToDB(source *zfsilov1.Volume_Transport) dataty
 
 func ConvertVolumeTransportFromDBToAPI(source datatypes.JSONType[database.VolumeTransport]) *zfsilov1.Volume_Transport {
 	data := source.Data()
-	var transport zfsilov1.Volume_Transport
 	switch data.Type {
 	case database.VolumeTransportTypeISCSI:
-		transport = zfsilov1.Volume_TRANSPORT_ISCSI
+		transport := zfsilov1.Volume_TRANSPORT_ISCSI
+		return &transport
 	case database.VolumeTransportTypeNVMEOF_TCP:
-		transport = zfsilov1.Volume_TRANSPORT_NVMEOF_TCP
+		transport := zfsilov1.Volume_TRANSPORT_NVMEOF_TCP
+		return &transport
 	case database.VolumeTransportTypeUNSPECIFIED:
-		transport = zfsilov1.Volume_TRANSPORT_UNSPECIFIED
+		return nil
 	default:
-		transport = zfsilov1.Volume_TRANSPORT_UNSPECIFIED
+		return nil
 	}
-	return &transport
 }

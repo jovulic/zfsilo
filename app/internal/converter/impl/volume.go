@@ -99,12 +99,9 @@ func (c *VolumeConverterImpl) FromDBToAPI(source *database.Volume) (*v1.Volume, 
 		zfsilov1Volume.CapacityBytes = (*source).CapacityBytes
 		zfsilov1Volume.Status = iface.ConvertVolumeStatusFromDBToAPI((*source).Status)
 		zfsilov1Volume.Transport = iface.ConvertVolumeTransportFromDBToAPI((*source).Transport)
-		pString := (*source).ServerHost
-		zfsilov1Volume.ServerHost = &pString
-		pString2 := (*source).ClientHost
-		zfsilov1Volume.ClientHost = &pString2
-		pString3 := (*source).StagingPath
-		zfsilov1Volume.StagingPath = &pString3
+		zfsilov1Volume.ServerHost = iface.ConvertOptionalStringFromDBToAPI((*source).ServerHost)
+		zfsilov1Volume.ClientHost = iface.ConvertOptionalStringFromDBToAPI((*source).ClientHost)
+		zfsilov1Volume.StagingPath = iface.ConvertOptionalStringFromDBToAPI((*source).StagingPath)
 		zfsilov1Volume.TargetPaths = c.datatypesJSONSliceToStringList((*source).TargetPaths)
 		pZfsilov1Volume = &zfsilov1Volume
 	}
