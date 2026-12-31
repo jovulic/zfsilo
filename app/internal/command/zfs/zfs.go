@@ -52,7 +52,11 @@ func (z ZFS) CreateVolume(ctx context.Context, args CreateVolumeArguments) error
 	_, err := z.retryOnBusy(ctx, func() (*command.CommandResult, error) {
 		result, err := z.executor.Exec(ctx, cmd.String())
 		if err != nil {
-			return result, fmt.Errorf("failed to create volume '%s': %w, stderr: %s", args.Name, err, result.Stderr)
+			stderr := ""
+			if result != nil {
+				stderr = result.Stderr
+			}
+			return result, fmt.Errorf("failed to create volume '%s': %w, stderr: %s", args.Name, err, stderr)
 		}
 		return result, nil
 	})
@@ -80,7 +84,11 @@ func (z ZFS) DestroyVolume(ctx context.Context, args DestroyVolumeArguments) err
 			if result != nil && strings.Contains(result.Stderr, "dataset does not exist") {
 				return result, nil
 			}
-			return result, fmt.Errorf("failed to destroy volume '%s': %w, stderr: %s", args.Name, err, result.Stderr)
+			stderr := ""
+			if result != nil {
+				stderr = result.Stderr
+			}
+			return result, fmt.Errorf("failed to destroy volume '%s': %w, stderr: %s", args.Name, err, stderr)
 		}
 		return result, nil
 	})
@@ -131,7 +139,11 @@ func (z ZFS) SetProperty(ctx context.Context, args SetPropertyArguments) error {
 	_, err := z.retryOnBusy(ctx, func() (*command.CommandResult, error) {
 		result, err := z.executor.Exec(ctx, cmd)
 		if err != nil {
-			return result, fmt.Errorf("failed to set property '%s' on '%s': %w, stderr: %s", args.PropertyKey, args.Name, err, result.Stderr)
+			stderr := ""
+			if result != nil {
+				stderr = result.Stderr
+			}
+			return result, fmt.Errorf("failed to set property '%s' on '%s': %w, stderr: %s", args.PropertyKey, args.Name, err, stderr)
 		}
 		return result, nil
 	})

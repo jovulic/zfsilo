@@ -78,14 +78,16 @@ func (m Mount) Umount(ctx context.Context, args UmountArguments) error {
 // It uses `mountpoint -q`, which returns 0 if the path is a mountpoint, and a
 // non-zero value otherwise.
 func (m Mount) IsMounted(ctx context.Context, path string) (bool, error) {
-	cmd := fmt.Sprintf("mountpoint -q %s", path)
+	cmd := fmt.Sprintf("mountpoint -q '%s'", path)
 	result, err := m.executor.Exec(ctx, cmd)
 	if err != nil {
-		// A non-zero exit code means it's not a mountpoint.
-		if result != nil && result.ExitCode != 0 {
+		// A non-zero exit code other than shell command errors (126/127) while
+		// ctx is still active means it's not a mountpoint.
+		if ctx.Err() == nil && result != nil && result.ExitCode != 0 && result.ExitCode != 126 && result.ExitCode != 127 {
 			return false, nil
 		}
-		// Any other error (e.g., command not found, permissions) is a real error.
+		// Any other error (e.g., command not found, permissions, canceled ctx,
+		// or transport drop with ExitCode 0 / nil result) is a real error.
 		stderr := ""
 		if result != nil {
 			stderr = result.Stderr

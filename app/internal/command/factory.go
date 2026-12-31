@@ -7,7 +7,13 @@ import (
 	libcommand "github.com/jovulic/zfsilo/lib/command"
 )
 
+type ExecutorBuilder interface {
+	BuildExecutor(host *database.Host) (libcommand.Executor, error)
+}
+
 type ExecutorFactory struct{}
+
+var _ ExecutorBuilder = (*ExecutorFactory)(nil)
 
 func NewExecutorFactory() *ExecutorFactory {
 	return &ExecutorFactory{}

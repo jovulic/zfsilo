@@ -220,7 +220,7 @@ func (n NVMeOF) Unauthorize(ctx context.Context, args UnauthorizeArguments) erro
 	cmd := fmt.Sprintf(
 		stringutil.Multiline(`
 			rm -f /sys/kernel/config/nvmet/subsystems/%s/allowed_hosts/%s &&
-			rmdir /sys/kernel/config/nvmet/hosts/%s
+			(rmdir /sys/kernel/config/nvmet/hosts/%s 2>/dev/null || true)
 		`),
 		args.TargetNQN, args.InitiatorNQN, args.InitiatorNQN,
 	)

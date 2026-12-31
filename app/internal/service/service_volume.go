@@ -150,14 +150,14 @@ type VolumeService struct {
 
 	database        *gorm.DB
 	converter       converteriface.VolumeConverter
-	executorFactory *command.ExecutorFactory
+	executorFactory command.ExecutorBuilder
 	syncer          *VolumeSyncer
 }
 
 func NewVolumeService(
 	database *gorm.DB,
 	converter converteriface.VolumeConverter,
-	executorFactory *command.ExecutorFactory,
+	executorFactory command.ExecutorBuilder,
 	syncer *VolumeSyncer,
 ) *VolumeService {
 	return &VolumeService{

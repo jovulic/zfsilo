@@ -60,7 +60,13 @@ func (m FS) WaitForDevice(ctx context.Context, args WaitForDeviceArguments) (str
 					return path, nil // device found
 				}
 			}
-			time.Sleep(pollInterval)
+			timer := time.NewTimer(pollInterval)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return "", fmt.Errorf("timed out waiting for device %s to exist: %w", args.Device, ctx.Err())
+			case <-timer.C:
+			}
 		}
 	}
 }

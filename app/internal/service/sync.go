@@ -20,12 +20,12 @@ import (
 
 type VolumeSyncer struct {
 	database        *gorm.DB
-	executorFactory *command.ExecutorFactory
+	executorFactory command.ExecutorBuilder
 }
 
 func NewVolumeSyncer(
 	database *gorm.DB,
-	executorFactory *command.ExecutorFactory,
+	executorFactory command.ExecutorBuilder,
 ) *VolumeSyncer {
 	return &VolumeSyncer{
 		database:        database,

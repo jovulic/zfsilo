@@ -2,6 +2,7 @@ package fs_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -10,8 +11,15 @@ import (
 	"github.com/jovulic/zfsilo/app/internal/command/fs"
 	"github.com/jovulic/zfsilo/app/internal/command/zfs"
 	"github.com/jovulic/zfsilo/lib/command"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+type stubExecutor func(ctx context.Context, cmd string) (*command.CommandResult, error)
+
+func (s stubExecutor) Exec(ctx context.Context, cmd string) (*command.CommandResult, error) {
+	return s(ctx, cmd)
+}
 
 const mb = 1 << 20
 
@@ -80,4 +88,28 @@ func TestFormat(t *testing.T) {
 	require.NoError(t, err, "failed to execute blkid to verify filesystem type")
 	fsType := strings.TrimSpace(result.Stdout)
 	require.Equal(t, "ext4", fsType, "filesystem type should be ext4 after formatting")
+}
+
+func TestWaitForDeviceHonorsContextCancellation(t *testing.T) {
+	client := fs.With(stubExecutor(func(_ context.Context, _ string) (*command.CommandResult, error) {
+		return &command.CommandResult{Stdout: "", ExitCode: 0}, nil
+	}))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		cancel()
+	}()
+
+	start := time.Now()
+	_, err := client.WaitForDevice(ctx, fs.WaitForDeviceArguments{
+		Device:       "/dev/disk/by-id/missing",
+		Timeout:      10 * time.Second,
+		PollInterval: 5 * time.Second,
+	})
+	elapsed := time.Since(start)
+
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, context.Canceled))
+	assert.Less(t, elapsed, time.Second)
 }

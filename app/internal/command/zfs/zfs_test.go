@@ -2,6 +2,7 @@ package zfs_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -11,6 +12,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+type stubExecutor func(ctx context.Context, cmd string) (*command.CommandResult, error)
+
+func (s stubExecutor) Exec(ctx context.Context, cmd string) (*command.CommandResult, error) {
+	return s(ctx, cmd)
+}
 
 func getTestZFSClient(t *testing.T) zfs.ZFS {
 	if testing.Short() {
@@ -102,4 +109,24 @@ func TestSetProperty(t *testing.T) {
 	}
 	err = client.SetProperty(context.Background(), setArgs)
 	require.NoError(t, err, "failed to set property")
+}
+
+func TestNilResultErrorHandling(t *testing.T) {
+	dialErr := errors.New("ssh dial failed")
+	client := zfs.With(stubExecutor(func(_ context.Context, _ string) (*command.CommandResult, error) {
+		return nil, dialErr
+	}))
+	ctx := context.Background()
+
+	err := client.CreateVolume(ctx, zfs.CreateVolumeArguments{Name: "tank/vol", Size: 1024})
+	require.ErrorIs(t, err, dialErr)
+	assert.Contains(t, err.Error(), "stderr: ")
+
+	err = client.DestroyVolume(ctx, zfs.DestroyVolumeArguments{Name: "tank/vol"})
+	require.ErrorIs(t, err, dialErr)
+	assert.Contains(t, err.Error(), "stderr: ")
+
+	err = client.SetProperty(ctx, zfs.SetPropertyArguments{Name: "tank/vol", PropertyKey: "volsize", PropertyValue: "1024"})
+	require.ErrorIs(t, err, dialErr)
+	assert.Contains(t, err.Error(), "stderr: ")
 }

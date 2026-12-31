@@ -10,8 +10,15 @@ import (
 	"github.com/jovulic/zfsilo/app/internal/command/nvmeof"
 	"github.com/jovulic/zfsilo/app/internal/command/zfs"
 	"github.com/jovulic/zfsilo/lib/command"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+type stubExecutor func(ctx context.Context, cmd string) (*command.CommandResult, error)
+
+func (s stubExecutor) Exec(ctx context.Context, cmd string) (*command.CommandResult, error) {
+	return s(ctx, cmd)
+}
 
 const mb = 1 << 20
 
@@ -282,4 +289,20 @@ func TestGenerateDHCHAPKey(t *testing.T) {
 			require.Equal(t, tt.want, got)
 		})
 	}
+}
+
+func TestUnauthorizeToleratesSharedHostDir(t *testing.T) {
+	var gotCmd string
+	client := nvmeof.With(stubExecutor(func(_ context.Context, cmd string) (*command.CommandResult, error) {
+		gotCmd = cmd
+		return &command.CommandResult{ExitCode: 0}, nil
+	}))
+
+	err := client.Unauthorize(context.Background(), nvmeof.UnauthorizeArguments{
+		TargetNQN:    "nqn.2014-08.org.nvmexpress:give:vol-1",
+		InitiatorNQN: "nqn.2014-08.org.nvmexpress:take",
+	})
+	require.NoError(t, err)
+	assert.Contains(t, gotCmd, "rm -f /sys/kernel/config/nvmet/subsystems/nqn.2014-08.org.nvmexpress:give:vol-1/allowed_hosts/nqn.2014-08.org.nvmexpress:take &&")
+	assert.Contains(t, gotCmd, "(rmdir /sys/kernel/config/nvmet/hosts/nqn.2014-08.org.nvmexpress:take 2>/dev/null || true)")
 }

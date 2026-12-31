@@ -1,9 +1,9 @@
 ## 1. ExecutorBuilder seam, command wrapper hardening, and removal of unused lib/try
 
-- [ ] 1.1 Remove the unused `lib/try/` package (`lib/try/try.go`).
-- [ ] 1.2 Add the `ExecutorBuilder` interface (`BuildExecutor(host *database.Host) (libcommand.Executor, error)`) in `app/internal/command/factory.go` and update `VolumeService` (`app/internal/service/service_volume.go`) and `VolumeSyncer` (`app/internal/service/sync.go`) struct fields and constructors to accept `command.ExecutorBuilder` (leaving Wire providers accepting `*command.ExecutorFactory`).
-- [ ] 1.3 Harden command wrappers: guard `if result != nil` before `result.Stderr` in `app/internal/command/zfs/zfs.go` (lines 55, 83, 134); replace `time.Sleep(pollInterval)` with a `ctx.Done()` `select` in `app/internal/command/fs/fs.go:63`; quote `path` and treat exit codes `126`/`127`, `result == nil`, `ExitCode == 0` with `err != nil`, or `ctx.Err() != nil` as errors in `app/internal/command/mount/mount.go` (lines 80-97); and tolerate shared `rmdir` failure in `app/internal/command/nvmeof/nvmeof.go:223` (`Unauthorize`).
-- [ ] 1.4 Run `nix develop -c just check` to verify everything passes.
+- [x] 1.1 Remove the unused `lib/try/` package (`lib/try/try.go`).
+- [x] 1.2 Add the `ExecutorBuilder` interface (`BuildExecutor(host *database.Host) (libcommand.Executor, error)`) in `app/internal/command/factory.go` and update `VolumeService` (`app/internal/service/service_volume.go`) and `VolumeSyncer` (`app/internal/service/sync.go`) struct fields and constructors to accept `command.ExecutorBuilder` (leaving Wire providers accepting `*command.ExecutorFactory`).
+- [x] 1.3 Harden command wrappers: guard `if result != nil` before `result.Stderr` in `app/internal/command/zfs/zfs.go` (lines 55, 83, 134); replace `time.Sleep(pollInterval)` with a `ctx.Done()` `select` in `app/internal/command/fs/fs.go:63`; quote `path` and treat exit codes `126`/`127`, `result == nil`, `ExitCode == 0` with `err != nil`, or `ctx.Err() != nil` as errors in `app/internal/command/mount/mount.go` (lines 80-97); and tolerate shared `rmdir` failure in `app/internal/command/nvmeof/nvmeof.go:223` (`Unauthorize`).
+- [x] 1.4 Run `nix develop -c just check` to verify everything passes.
 
 ## 2. Locks, separated lifecycle writes, invariant fixes, and CSI node check
 

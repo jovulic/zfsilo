@@ -2,14 +2,22 @@ package mount_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
 
 	"github.com/jovulic/zfsilo/app/internal/command/mount"
 	"github.com/jovulic/zfsilo/lib/command"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+type stubExecutor func(ctx context.Context, cmd string) (*command.CommandResult, error)
+
+func (s stubExecutor) Exec(ctx context.Context, cmd string) (*command.CommandResult, error) {
+	return s(ctx, cmd)
+}
 
 // The test host for mount tests runs on port 2222.
 var testHostConfig = command.RemoteExecutorConfig{
@@ -88,4 +96,96 @@ func TestMountAndUmount(t *testing.T) {
 	mounted, err = mountClient.IsMounted(ctx, targetPath)
 	require.NoError(t, err)
 	require.False(t, mounted, "target path should not be a mountpoint after umount")
+}
+
+func TestIsMountedErrorClassification(t *testing.T) {
+	exitErr := errors.New("exit error")
+
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	tests := []struct {
+		name      string
+		ctx       context.Context
+		res       *command.CommandResult
+		execErr   error
+		wantMount bool
+		wantErr   bool
+	}{
+		{
+			name:      "exit 0 is mounted",
+			ctx:       context.Background(),
+			res:       &command.CommandResult{ExitCode: 0},
+			wantMount: true,
+		},
+		{
+			name:      "exit 1 is not mounted",
+			ctx:       context.Background(),
+			res:       &command.CommandResult{ExitCode: 1},
+			execErr:   exitErr,
+			wantMount: false,
+		},
+		{
+			name:      "exit 32 is not mounted",
+			ctx:       context.Background(),
+			res:       &command.CommandResult{ExitCode: 32},
+			execErr:   exitErr,
+			wantMount: false,
+		},
+		{
+			name:    "exit 126 is error",
+			ctx:     context.Background(),
+			res:     &command.CommandResult{ExitCode: 126, Stderr: "permission denied"},
+			execErr: exitErr,
+			wantErr: true,
+		},
+		{
+			name:    "exit 127 is error",
+			ctx:     context.Background(),
+			res:     &command.CommandResult{ExitCode: 127, Stderr: "not found"},
+			execErr: exitErr,
+			wantErr: true,
+		},
+		{
+			name:    "nil result with err is error",
+			ctx:     context.Background(),
+			res:     nil,
+			execErr: exitErr,
+			wantErr: true,
+		},
+		{
+			name:    "exit 0 with err is error",
+			ctx:     context.Background(),
+			res:     &command.CommandResult{ExitCode: 0},
+			execErr: exitErr,
+			wantErr: true,
+		},
+		{
+			name:    "canceled ctx with exit 1 is error",
+			ctx:     canceledCtx,
+			res:     &command.CommandResult{ExitCode: 1},
+			execErr: exitErr,
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotCmd string
+			client := mount.With(stubExecutor(func(_ context.Context, cmd string) (*command.CommandResult, error) {
+				gotCmd = cmd
+				return tc.res, tc.execErr
+			}))
+
+			mounted, err := client.IsMounted(tc.ctx, "/mnt/stage")
+			assert.Equal(t, "mountpoint -q '/mnt/stage'", gotCmd)
+			if tc.wantErr {
+				require.Error(t, err)
+				assert.False(t, mounted)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantMount, mounted)
+		})
+	}
 }
