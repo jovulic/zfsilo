@@ -1,5 +1,61 @@
 # Changelog
 
+## [0.4.1](https://github.com/jovulic/zfsilo/compare/v0.4.0...v0.4.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* add ExecutorBuilder seam, harden command wrappers and remove lib/try ([8b11de4](https://github.com/jovulic/zfsilo/commit/8b11de43aed72a8850c7ffac46bb2cc8bd3c3f3f))
+* address before-archive review findings for fix-storage-and-converters ([74ef5a6](https://github.com/jovulic/zfsilo/commit/74ef5a6c1dad6fced5553e91835d1ad6281fcbcf))
+* fix encryption hooks, sqlite defaults and log filtering ([a994e42](https://github.com/jovulic/zfsilo/commit/a994e423d4bbc966358550e4c3394ec32df18cea))
+* fix host and volume converters and regenerate goverter output ([80e3dab](https://github.com/jovulic/zfsilo/commit/80e3dabb2419edcebdea4b6340e9d5adc77ea8cd))
+* fix volume syncer probes, endpoint resolution, ordering and concurrency ([07e5bb0](https://github.com/jovulic/zfsilo/commit/07e5bb0f5f5ed8f37d2d6a15a548aa9acb77ed25))
+* harden volume lifecycle rollback, orphan cleanup, host checks, and path validation ([8ee8655](https://github.com/jovulic/zfsilo/commit/8ee8655f0ab64f16744cf745790a73d3eacb8d0e))
+* harden zfs.VolumeExists, mount.IsMounted, and fs.WaitForDevice error handling ([02877c8](https://github.com/jovulic/zfsilo/commit/02877c8507418ecd0b698a967cfcfca189ad036c))
+* keep SyncVolumes workers running on internal timeouts and map them to CodeInternal ([b130d98](https://github.com/jovulic/zfsilo/commit/b130d9885ac2e2a20211fea975ff7abf7b2a0758))
+* persist zero-value updates, transact host and volume writes and pin server host ([8e41390](https://github.com/jovulic/zfsilo/commit/8e4139006d993e3423d2a9ac5469738ca6954616))
+* preserve CSI transport in VolumeContext across unpublish and re-attach ([a063d0d](https://github.com/jovulic/zfsilo/commit/a063d0d7f6c7daaeede8418ed96f65a6ab81f7fe))
+* retry transient SQLite busy errors during WireDatabase open ([6cda760](https://github.com/jovulic/zfsilo/commit/6cda76077c0af0aa3fda493b27b6f34cfa3a2b68))
+* separate volume lifecycle writes from OS calls, add locking and fix invariants ([f5d3e5b](https://github.com/jovulic/zfsilo/commit/f5d3e5bc9818f5860c3a11081e5437ed4d0736c8))
+
+
+### Documentation
+
+* add project documentation and alloy lifecycle model ([6d7e13e](https://github.com/jovulic/zfsilo/commit/6d7e13e082c3ee1e0ee3cca38addf44af7b1e906))
+* model server_host unpinning in Alloy and update lifecycle, storage, operations, and CSI docs ([9de3bc6](https://github.com/jovulic/zfsilo/commit/9de3bc668f191268bde3e90e81b1955ea4a8d98b))
+* prefer single-line focused commits without scopes in SOURCE ([1aa0efa](https://github.com/jovulic/zfsilo/commit/1aa0efadc3953bd4c4faa2e9644dfdeb7bc291b4))
+* remove emojis ([9b459ed](https://github.com/jovulic/zfsilo/commit/9b459ed90b4fdfea19517da58778dc2d85cdfae8))
+* update lifecycle, storage, transports docs and Alloy model ([2a64d0d](https://github.com/jovulic/zfsilo/commit/2a64d0dc52c390e4c48255d30f564c62bb8a6ff2))
+* update readme and add agent and contributor guides ([2b637a9](https://github.com/jovulic/zfsilo/commit/2b637a9d53aaa5f568801b40900acacf88c2bb1b))
+* update source, delivery, api and decision docs for hermetic nix checks ([9cc3e80](https://github.com/jovulic/zfsilo/commit/9cc3e80bf657b2bf1d8caa513ea24e1bbff17798))
+* update storage, security and decision docs for sqlite and converters ([dddf650](https://github.com/jovulic/zfsilo/commit/dddf6503a33453e0d1bf197d3e9d5f2c931df4f3))
+
+
+### Tests
+
+* fix vacuous sync probe tests and add shared-host lock and teardown coverage ([b9e8b3a](https://github.com/jovulic/zfsilo/commit/b9e8b3a9d3114ffc742d56e4f58ce6961d19a96c))
+* remove export_test shims, disable testpackage and test sync via Sync ([0a6f1df](https://github.com/jovulic/zfsilo/commit/0a6f1df396fccbba4e98f25b3ac1b35e235df20b))
+* split service persistence tests into sibling files ([3070e0e](https://github.com/jovulic/zfsilo/commit/3070e0eb1368e268b1f3134535c37a7aad7fefc7))
+
+
+### Build Changes
+
+* add hermetic flake checks and fix flake and ci workflows ([892736a](https://github.com/jovulic/zfsilo/commit/892736a7e64c5370ea06a3b6263a4f1237e1db30))
+* make api, app and csi nix builds hermetic ([badfde0](https://github.com/jovulic/zfsilo/commit/badfde03a3fb66c3353fcf9043481ffef5f56da8))
+
+
+### Development Changes
+
+* address before-archive review findings for fix-tooling-and-ci ([cf29f61](https://github.com/jovulic/zfsilo/commit/cf29f61d96af68e46bc970cf086798868d0d26dc))
+* fix lint and formatting issues and enable api and lib linting ([d8af3c8](https://github.com/jovulic/zfsilo/commit/d8af3c8ce47725e296becade53a636fae0eda883))
+* **openspec:** initialize generated agent commands and skills ([429d0ae](https://github.com/jovulic/zfsilo/commit/429d0aecd5e7be4590d8c237140af1553f76dd54))
+* update flake dev shell, justfile and check workflow ([4a1a546](https://github.com/jovulic/zfsilo/commit/4a1a546bd606fa6192b2a6dc0b5ed3d43560364a))
+
+
+### Removals
+
+* remove unused .gemini OpenSpec files ([9c46097](https://github.com/jovulic/zfsilo/commit/9c46097980010d642a4949424484d149a3428f90))
+
 ## [0.4.0](https://github.com/jovulic/zfsilo/compare/v0.3.1...v0.4.0) (2026-06-01)
 
 
