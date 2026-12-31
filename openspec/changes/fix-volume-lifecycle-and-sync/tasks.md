@@ -29,5 +29,5 @@
 
 ## 5. Before-archive review
 
-- [ ] 5.1 Run the before-archive `review-change` review as [SOURCE](/doc/engineering/08_SOURCE.md#change-reviews) sets out (core `built-specs` and `built-documents`, plus optional `angle` on concurrency, lifecycle invariants, and reconciliation, and `built-change` if warranted) and present merged findings to the maintainer.
-- [ ] 5.2 Apply all accepted edits and run `nix develop -c just check` (commit only if findings were accepted; make no commit if nothing is accepted).
+- [x] 5.1 Run the before-archive `review-change` review as [SOURCE](/doc/engineering/08_SOURCE.md#change-reviews) sets out (core `built-specs` and `built-documents`, plus optional `angle` on concurrency, lifecycle invariants, and reconciliation, and `built-change` if warranted) and present merged findings to the maintainer.
+- [x] 5.2 Apply all accepted edits and run `nix develop -c just check` (commit only if findings were accepted; make no commit if nothing is accepted).
