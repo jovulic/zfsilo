@@ -74,7 +74,7 @@ These rules hold across the Go workspace so components stay consistent and safe.
 
 ## Commits
 
-A commit message is one short lowercase line using a three-letter type and an optional scope, matching `release-please-config.json` and [D-0011](../decisions/0011-repository-tooling-and-commits.md). For example, `ftr(api): make volume options mutable` or `spc: propose configurable capacity pool`. A `!` after the type or scope marks a breaking change. The `spc` type is omitted from `release-please-config.json` so OpenSpec planning commits stay out of `CHANGELOG.md`.
+A commit message is one short lowercase line using a bare three-letter type (adding an optional scope only when needed for disambiguation), matching `release-please-config.json` and [D-0011](../decisions/0011-repository-tooling-and-commits.md). Leave out extended commit bodies unless explicitly requested. For example, `fix: keep SyncVolumes workers running on internal timeouts` or `spc: propose configurable capacity pool`. Prefer multiple focused commits whose messages describe what changed rather than bundling unrelated edits under generic labels such as `"address review findings"`. A `!` after the type or scope marks a breaking change. The `spc` type is omitted from `release-please-config.json` so OpenSpec planning commits stay out of `CHANGELOG.md`.
 
 | Type | Use for |
 | --- | --- |
@@ -94,7 +94,7 @@ A commit message is one short lowercase line using a three-letter type and an op
 
 ## Change reviews
 
-OpenSpec changes go through two review gates run by fresh subagents who receive only the change's name. A pre-apply review checks whether the proposed design, specs and tasks hold up before code is written (skipped only for small mechanical changes, noted in chat). A pre-archive review runs as the final task group in `tasks.md` to confirm the built code, specs and documents still agree. The `review-change` skill defines the reviewers and their instructions, and the maintainer decides each finding.
+OpenSpec changes go through two review gates run by fresh subagents who receive only the change's name. A pre-apply review checks whether the proposed design, specs and tasks hold up before code is written (skipped only for small mechanical changes, noted in chat). A pre-archive review runs as the final task group in `tasks.md` to confirm the built code, specs and documents still agree. The `review-change` skill defines the reviewers and their instructions, and the maintainer decides each finding. Accepted review fixes are split into focused commits describing each change directly because no separate review file is kept beside the change.
 
 ## Decisions
 
