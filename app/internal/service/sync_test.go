@@ -110,8 +110,13 @@ func TestVolumeSyncerEndpointsAndProbes(t *testing.T) {
 									cmds = append(cmds, cmd)
 									mu.Unlock()
 									switch {
+									case strings.Contains(cmd, "zfs list"):
+										return exitResult(0)
 									case strings.Contains(cmd, "test -d"):
-										return exitResult(1)
+										if strings.Contains(cmd, "acls/") || strings.Contains(cmd, "allowed_hosts/") {
+											return exitResult(1)
+										}
+										return exitResult(0)
 									case strings.Contains(cmd, "iscsiadm -m session"):
 										return exitResult(21)
 									case strings.Contains(cmd, "nvme list-subsys"):
@@ -128,7 +133,7 @@ func TestVolumeSyncerEndpointsAndProbes(t *testing.T) {
 						}
 
 						syncer := service.NewVolumeSyncer(db, builder, nil)
-						require.NoError(t, syncer.SyncConnectForTest(ctx, vol))
+						require.NoError(t, syncer.Sync(ctx, vol))
 
 						mu.Lock()
 						joined := strings.Join(cmds, "\n")
@@ -137,9 +142,8 @@ func TestVolumeSyncerEndpointsAndProbes(t *testing.T) {
 						assert.NotContains(t, joined, "192.168.100.10")
 
 						if status == database.VolumeStatusSTAGED {
-							builtForServer.Store(0)
-							require.NoError(t, syncer.SyncStageForTest(ctx, vol))
-							assert.Equal(t, int32(0), builtForServer.Load())
+							// Only syncZFS, syncPublish, and syncConnect build an executor for ServerHost; syncStage does not.
+							assert.Equal(t, int32(3), builtForServer.Load())
 						}
 					})
 				}
@@ -184,7 +188,7 @@ func TestVolumeSyncerEndpointsAndProbes(t *testing.T) {
 			}
 
 			syncer := service.NewVolumeSyncer(db, builder, nil)
-			require.NoError(t, syncer.SyncConnectForTest(ctx, vol))
+			require.NoError(t, syncer.Sync(ctx, vol))
 			assert.True(t, loginCalled)
 		})
 
@@ -222,7 +226,7 @@ func TestVolumeSyncerEndpointsAndProbes(t *testing.T) {
 			}
 
 			syncer := service.NewVolumeSyncer(db, builder, nil)
-			require.NoError(t, syncer.SyncConnectForTest(ctx, vol))
+			require.NoError(t, syncer.Sync(ctx, vol))
 			assert.True(t, connectCalled)
 		})
 	})
@@ -248,18 +252,18 @@ func TestVolumeSyncerEndpointsAndProbes(t *testing.T) {
 		syncer := service.NewVolumeSyncer(db, builder, nil)
 
 		// Empty TargetPaths skips BuildExecutor completely.
-		require.NoError(t, syncer.SyncMountForTest(ctx, &database.Volume{
+		require.NoError(t, syncer.Sync(ctx, &database.Volume{
 			ID:          "vol_empty_tp",
-			Status:      database.VolumeStatusMOUNTED,
+			Status:      database.VolumeStatusINITIAL,
 			ClientHost:  "hosts/hst_take",
-			StagingPath: "/mnt/stage",
+			StagingPath: "",
 		}))
 		assert.Equal(t, 0, buildCount)
 
 		// !IsMounted() with empty StagingPath unmounts without mkdir/install/mount.
-		require.NoError(t, syncer.SyncMountForTest(ctx, &database.Volume{
+		require.NoError(t, syncer.Sync(ctx, &database.Volume{
 			ID:          "vol_unmount_only",
-			Status:      database.VolumeStatusSTAGED,
+			Status:      database.VolumeStatusINITIAL,
 			ClientHost:  "hosts/hst_take",
 			StagingPath: "",
 			TargetPaths: datatypes.JSONSlice[string]{"/mnt/pod/"},
@@ -283,17 +287,22 @@ func TestVolumeSyncerEndpointsAndProbes(t *testing.T) {
 					serverBuilds++
 				}
 				return funcExecutor{fn: func(_ context.Context, cmd string) (*libcommand.CommandResult, error) {
-					if strings.Contains(cmd, "mountpoint -q") {
+					switch {
+					case strings.Contains(cmd, "zfs list"), strings.Contains(cmd, "test -d"):
+						return exitResult(0)
+					case strings.Contains(cmd, "iscsiadm -m session"):
+						return &libcommand.CommandResult{Stdout: "tcp: [1] 10.0.0.1:3260,1 iqn.2006-01.org.linux-iscsi.give:vol-stage-wait\n"}, nil
+					case strings.Contains(cmd, "mountpoint -q"):
 						return exitResult(1)
-					}
-					if strings.Contains(cmd, "ls -1") {
+					case strings.Contains(cmd, "ls -1"):
 						lsPolls++
 						if lsPolls == 1 {
 							return &libcommand.CommandResult{Stdout: ""}, nil
 						}
 						return &libcommand.CommandResult{Stdout: "/dev/disk/by-path/ip-10.0.0.1-iscsi-vol-1-lun-0\n"}, nil
+					default:
+						return exitResult(0)
 					}
-					return exitResult(0)
 				}}, nil
 			},
 		}
@@ -308,28 +317,54 @@ func TestVolumeSyncerEndpointsAndProbes(t *testing.T) {
 			StagingPath: "/mnt/stage",
 			Transport:   datatypes.NewJSONType(database.VolumeTransport{Type: database.VolumeTransportTypeISCSI}),
 		}
-		require.NoError(t, syncer.SyncStageForTest(ctx, vol))
-		assert.Equal(t, 0, serverBuilds)
+		require.NoError(t, syncer.Sync(ctx, vol))
+		// Only syncZFS, syncPublish, and syncConnect build an executor for ServerHost; syncStage does not.
+		assert.Equal(t, 3, serverBuilds)
 		assert.Equal(t, 2, lsPolls)
 
-		// When already mounted, publishHost is not queried at all.
+		// Delete hst_give after syncConnect finishes: when already mounted, syncStage must not query publishHost.
+		mountedDB := openServiceTestDB(t)
+		seedServerAndClientHosts(t, mountedDB)
 		mountedBuilder := mockExecutorBuilder{
-			build: func(h *database.Host) (libcommand.Executor, error) {
-				if h.Name == "hosts/hst_give" {
-					serverBuilds++
-				}
+			build: func(_ *database.Host) (libcommand.Executor, error) {
 				return funcExecutor{fn: func(_ context.Context, cmd string) (*libcommand.CommandResult, error) {
-					if strings.Contains(cmd, "mountpoint -q") {
+					switch {
+					case strings.Contains(cmd, "zfs list"), strings.Contains(cmd, "test -d"), strings.Contains(cmd, "mountpoint -q"):
+						return exitResult(0)
+					case strings.Contains(cmd, "iscsiadm -m session"):
+						require.NoError(t, mountedDB.Where("id = ?", "hst_give").Delete(&database.Host{}).Error)
+						return &libcommand.CommandResult{Stdout: "tcp: [1] 10.0.0.1:3260,1 iqn.2006-01.org.linux-iscsi.give:vol-stage-wait\n"}, nil
+					default:
 						return exitResult(0)
 					}
-					return exitResult(0)
 				}}, nil
 			},
 		}
-		mountedSyncer := service.NewVolumeSyncer(db, mountedBuilder, nil)
-		vol.ServerHost = "hosts/hst_not_in_db"
-		require.NoError(t, mountedSyncer.SyncStageForTest(ctx, vol))
-		assert.Equal(t, 0, serverBuilds)
+		require.NoError(t, service.NewVolumeSyncer(mountedDB, mountedBuilder, nil).Sync(ctx, vol))
+
+		// When not mounted, syncStage lazily queries publishHost and fails if it was deleted.
+		unmountedDB := openServiceTestDB(t)
+		seedServerAndClientHosts(t, unmountedDB)
+		unmountedBuilder := mockExecutorBuilder{
+			build: func(_ *database.Host) (libcommand.Executor, error) {
+				return funcExecutor{fn: func(_ context.Context, cmd string) (*libcommand.CommandResult, error) {
+					switch {
+					case strings.Contains(cmd, "zfs list"), strings.Contains(cmd, "test -d"):
+						return exitResult(0)
+					case strings.Contains(cmd, "iscsiadm -m session"):
+						require.NoError(t, unmountedDB.Where("id = ?", "hst_give").Delete(&database.Host{}).Error)
+						return &libcommand.CommandResult{Stdout: "tcp: [1] 10.0.0.1:3260,1 iqn.2006-01.org.linux-iscsi.give:vol-stage-wait\n"}, nil
+					case strings.Contains(cmd, "mountpoint -q"):
+						return exitResult(1)
+					default:
+						return exitResult(0)
+					}
+				}}, nil
+			},
+		}
+		err := service.NewVolumeSyncer(unmountedDB, unmountedBuilder, nil).Sync(ctx, vol)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "hosts/hst_give")
 	})
 
 	t.Run("syncConnect errors when IsConnected lacks ServerHost or ClientHost and no-ops otherwise", func(t *testing.T) {
@@ -345,21 +380,21 @@ func TestVolumeSyncerEndpointsAndProbes(t *testing.T) {
 		}
 		syncer := service.NewVolumeSyncer(db, builder, nil)
 
-		require.NoError(t, syncer.SyncConnectForTest(ctx, &database.Volume{
-			ID:         "vol_pub_empty_client",
-			Status:     database.VolumeStatusPUBLISHED,
-			ServerHost: "hosts/hst_give",
+		require.NoError(t, syncer.Sync(ctx, &database.Volume{
+			ID:         "vol_init_empty_server",
+			Status:     database.VolumeStatusINITIAL,
+			ClientHost: "hosts/hst_take",
 		}))
 		assert.Equal(t, 0, buildCount)
 
-		err := syncer.SyncConnectForTest(ctx, &database.Volume{
+		err := syncer.Sync(ctx, &database.Volume{
 			ID:         "vol_conn_no_client",
 			Status:     database.VolumeStatusCONNECTED,
 			ServerHost: "hosts/hst_give",
 		})
 		require.Error(t, err)
 
-		err = syncer.SyncConnectForTest(ctx, &database.Volume{
+		err = syncer.Sync(ctx, &database.Volume{
 			ID:         "vol_conn_no_server",
 			Status:     database.VolumeStatusCONNECTED,
 			ClientHost: "hosts/hst_take",
@@ -383,7 +418,7 @@ func TestVolumeSyncerEndpointsAndProbes(t *testing.T) {
 						builds++
 						return funcExecutor{fn: func(_ context.Context, cmd string) (*libcommand.CommandResult, error) {
 							cmds = append(cmds, cmd)
-							if strings.Contains(cmd, "test -d") {
+							if strings.Contains(cmd, "test -d") || strings.Contains(cmd, "zfs list") {
 								return exitResult(0)
 							}
 							return exitResult(0)
@@ -393,7 +428,7 @@ func TestVolumeSyncerEndpointsAndProbes(t *testing.T) {
 				syncer := service.NewVolumeSyncer(db, builder, nil)
 
 				// Unpinned Volume returns nil without building an executor.
-				require.NoError(t, syncer.SyncPublishForTest(ctx, &database.Volume{
+				require.NoError(t, syncer.Sync(ctx, &database.Volume{
 					ID:        "vol_unpinned",
 					Status:    database.VolumeStatusINITIAL,
 					Transport: datatypes.NewJSONType(database.VolumeTransport{Type: tr}),
@@ -401,13 +436,13 @@ func TestVolumeSyncerEndpointsAndProbes(t *testing.T) {
 				assert.Equal(t, 0, builds)
 
 				// Pinned INITIAL Volume probes and unpublishes both IQN and NQN targets.
-				require.NoError(t, syncer.SyncPublishForTest(ctx, &database.Volume{
+				require.NoError(t, syncer.Sync(ctx, &database.Volume{
 					ID:         "vol_orphan",
 					Status:     database.VolumeStatusINITIAL,
 					ServerHost: "hosts/hst_give",
 					Transport:  datatypes.NewJSONType(database.VolumeTransport{Type: tr}),
 				}))
-				assert.Equal(t, 1, builds)
+				assert.Equal(t, 2, builds)
 				joined := strings.Join(cmds, "\n")
 				assert.Contains(t, joined, "targetcli")
 				assert.Contains(t, joined, "nvmetcli")
@@ -692,7 +727,7 @@ func TestVolumeSyncerEndpointsAndProbes(t *testing.T) {
 					},
 				}
 				syncer := service.NewVolumeSyncer(db, builder, nil)
-				err := syncer.SyncPublishForTest(ctx, &database.Volume{
+				err := syncer.Sync(ctx, &database.Volume{
 					ID:         "vol_p",
 					Status:     database.VolumeStatusPUBLISHED,
 					ServerHost: "hosts/hst_give",
@@ -705,15 +740,19 @@ func TestVolumeSyncerEndpointsAndProbes(t *testing.T) {
 				builder := mockExecutorBuilder{
 					build: func(_ *database.Host) (libcommand.Executor, error) {
 						return funcExecutor{fn: func(_ context.Context, cmd string) (*libcommand.CommandResult, error) {
-							if strings.Contains(cmd, "mountpoint -q") {
+							switch {
+							case strings.Contains(cmd, "mountpoint -q"):
 								return tc.res, tc.err
+							case strings.Contains(cmd, "iscsiadm -m session"):
+								return &libcommand.CommandResult{Stdout: "tcp: [1] 10.0.0.1:3260,1 iqn.2006-01.org.linux-iscsi.give:vol-p\n"}, nil
+							default:
+								return exitResult(0)
 							}
-							return exitResult(0)
 						}}, nil
 					},
 				}
 				syncer := service.NewVolumeSyncer(db, builder, nil)
-				err := syncer.SyncStageForTest(ctx, &database.Volume{
+				err := syncer.Sync(ctx, &database.Volume{
 					ID:          "vol_p",
 					Status:      database.VolumeStatusSTAGED,
 					ServerHost:  "hosts/hst_give",
@@ -739,7 +778,7 @@ func TestVolumeSyncerEndpointsAndProbes(t *testing.T) {
 					},
 				}
 				syncer := service.NewVolumeSyncer(db, builder, nil)
-				err := syncer.SyncConnectForTest(ctx, &database.Volume{
+				err := syncer.Sync(ctx, &database.Volume{
 					ID:         "vol_p",
 					Status:     database.VolumeStatusCONNECTED,
 					ServerHost: "hosts/hst_give",
@@ -764,7 +803,7 @@ func TestVolumeSyncerEndpointsAndProbes(t *testing.T) {
 				}}, nil
 			},
 		}
-		require.Error(t, service.NewVolumeSyncer(db, iscsiExit1, nil).SyncConnectForTest(ctx, &database.Volume{
+		require.Error(t, service.NewVolumeSyncer(db, iscsiExit1, nil).Sync(ctx, &database.Volume{
 			ID:         "vol_p",
 			Status:     database.VolumeStatusCONNECTED,
 			ServerHost: "hosts/hst_give",
@@ -791,7 +830,7 @@ func TestVolumeSyncerEndpointsAndProbes(t *testing.T) {
 					}}, nil
 				},
 			}
-			require.Error(t, service.NewVolumeSyncer(db, nvmeBuilder, nil).SyncConnectForTest(ctx, &database.Volume{
+			require.Error(t, service.NewVolumeSyncer(db, nvmeBuilder, nil).Sync(ctx, &database.Volume{
 				ID:         "vol_p",
 				Status:     database.VolumeStatusCONNECTED,
 				ServerHost: "hosts/hst_give",
@@ -805,12 +844,15 @@ func TestVolumeSyncerEndpointsAndProbes(t *testing.T) {
 		cancel()
 		cancelBuilder := mockExecutorBuilder{
 			build: func(_ *database.Host) (libcommand.Executor, error) {
-				return funcExecutor{fn: func(_ context.Context, _ string) (*libcommand.CommandResult, error) {
+				return funcExecutor{fn: func(_ context.Context, cmd string) (*libcommand.CommandResult, error) {
+					if strings.Contains(cmd, "zfs list") {
+						return exitResult(0)
+					}
 					return exitResult(1)
 				}}, nil
 			},
 		}
-		require.Error(t, service.NewVolumeSyncer(db, cancelBuilder, nil).SyncPublishForTest(canceledCtx, &database.Volume{
+		require.Error(t, service.NewVolumeSyncer(db, cancelBuilder, nil).Sync(canceledCtx, &database.Volume{
 			ID:         "vol_p",
 			Status:     database.VolumeStatusPUBLISHED,
 			ServerHost: "hosts/hst_give",
@@ -826,13 +868,13 @@ func TestVolumeSyncerEndpointsAndProbes(t *testing.T) {
 			},
 		}
 		noIDSyncer := service.NewVolumeSyncer(db, okBuilder, nil)
-		require.Error(t, noIDSyncer.SyncPublishForTest(ctx, &database.Volume{
+		require.Error(t, noIDSyncer.Sync(ctx, &database.Volume{
 			ID:         "vol_p",
 			Status:     database.VolumeStatusPUBLISHED,
 			ServerHost: "hosts/hst_noid",
 			Transport:  datatypes.NewJSONType(database.VolumeTransport{Type: database.VolumeTransportTypeISCSI}),
 		}))
-		require.Error(t, noIDSyncer.SyncConnectForTest(ctx, &database.Volume{
+		require.Error(t, noIDSyncer.Sync(ctx, &database.Volume{
 			ID:         "vol_p",
 			Status:     database.VolumeStatusCONNECTED,
 			ServerHost: "hosts/hst_give",

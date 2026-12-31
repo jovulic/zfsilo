@@ -1,4 +1,4 @@
-package service_test
+package service
 
 import (
 	"context"
@@ -8,46 +8,51 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
-	"github.com/jovulic/zfsilo/app/internal/service"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
+func attachLen(c *HostCoordinator) int {
+	c.attachMu.Lock()
+	defer c.attachMu.Unlock()
+	return len(c.attach)
+}
+
 func TestKeyedLock(t *testing.T) {
 	t.Run("already canceled context does not insert into map", func(t *testing.T) {
-		kl := service.NewKeyedLockForTest()
+		kl := newKeyedLock()
 		canceledCtx, cancel := context.WithCancel(context.Background())
 		cancel()
 
-		_, err := kl.Lock(canceledCtx, "vol_a")
+		_, err := kl.lock(canceledCtx, "vol_a")
 		require.Error(t, err)
 		assert.Equal(t, connect.CodeCanceled, connect.CodeOf(err))
-		assert.Equal(t, 0, kl.Len())
+		assert.Equal(t, 0, kl.len())
 
 		deadlineCtx, deadlineCancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 		defer deadlineCancel()
-		_, err = kl.Lock(deadlineCtx, "vol_a")
+		_, err = kl.lock(deadlineCtx, "vol_a")
 		require.Error(t, err)
 		assert.Equal(t, connect.CodeDeadlineExceeded, connect.CodeOf(err))
-		assert.Equal(t, 0, kl.Len())
+		assert.Equal(t, 0, kl.len())
 	})
 
 	t.Run("serializes same key and allows distinct keys concurrently", func(t *testing.T) {
-		kl := service.NewKeyedLockForTest()
+		kl := newKeyedLock()
 		ctx := context.Background()
 
-		unlockA, err := kl.Lock(ctx, "vol_a")
+		unlockA, err := kl.lock(ctx, "vol_a")
 		require.NoError(t, err)
 
 		// Distinct key acquires immediately while vol_a is held.
-		unlockB, err := kl.Lock(ctx, "vol_b")
+		unlockB, err := kl.lock(ctx, "vol_b")
 		require.NoError(t, err)
 		unlockB()
 
 		// Second caller on vol_a waits until unlockA is called.
 		acquired := make(chan func(), 1)
 		go func() {
-			u, lockErr := kl.Lock(ctx, "vol_a")
+			u, lockErr := kl.lock(ctx, "vol_a")
 			require.NoError(t, lockErr)
 			acquired <- u
 		}()
@@ -61,24 +66,24 @@ func TestKeyedLock(t *testing.T) {
 		unlockA()
 		unlockA2 := <-acquired
 		unlockA2()
-		assert.Equal(t, 0, kl.Len())
+		assert.Equal(t, 0, kl.len())
 	})
 
 	t.Run("cancellation while waiting cleans up refs and returns context code", func(t *testing.T) {
-		kl := service.NewKeyedLockForTest()
-		unlock, err := kl.Lock(context.Background(), "vol_a")
+		kl := newKeyedLock()
+		unlock, err := kl.lock(context.Background(), "vol_a")
 		require.NoError(t, err)
 
 		waitCtx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 		defer cancel()
-		_, err = kl.Lock(waitCtx, "vol_a")
+		_, err = kl.lock(waitCtx, "vol_a")
 		require.Error(t, err)
 		assert.Equal(t, connect.CodeDeadlineExceeded, connect.CodeOf(err))
 
 		cancelCtx, cancel2 := context.WithCancel(context.Background())
 		errCh := make(chan error, 1)
 		go func() {
-			_, lockErr := kl.Lock(cancelCtx, "vol_a")
+			_, lockErr := kl.lock(cancelCtx, "vol_a")
 			errCh <- lockErr
 		}()
 		time.Sleep(15 * time.Millisecond)
@@ -88,18 +93,18 @@ func TestKeyedLock(t *testing.T) {
 		assert.Equal(t, connect.CodeCanceled, connect.CodeOf(err))
 
 		unlock()
-		assert.Equal(t, 0, kl.Len())
+		assert.Equal(t, 0, kl.len())
 	})
 
 	t.Run("double unlock via sync.Once does not disturb next holder", func(t *testing.T) {
-		kl := service.NewKeyedLockForTest()
+		kl := newKeyedLock()
 		ctx := context.Background()
 
-		unlock1, err := kl.Lock(ctx, "vol_a")
+		unlock1, err := kl.lock(ctx, "vol_a")
 		require.NoError(t, err)
 		unlock1()
 
-		unlock2, err := kl.Lock(ctx, "vol_a")
+		unlock2, err := kl.lock(ctx, "vol_a")
 		require.NoError(t, err)
 
 		// Calling unlock1 again must be a no-op.
@@ -107,16 +112,16 @@ func TestKeyedLock(t *testing.T) {
 
 		waitCtx, cancel := context.WithTimeout(ctx, 30*time.Millisecond)
 		defer cancel()
-		_, err = kl.Lock(waitCtx, "vol_a")
+		_, err = kl.lock(waitCtx, "vol_a")
 		require.Error(t, err)
 		assert.Equal(t, connect.CodeDeadlineExceeded, connect.CodeOf(err))
 
 		unlock2()
-		assert.Equal(t, 0, kl.Len())
+		assert.Equal(t, 0, kl.len())
 	})
 
 	t.Run("concurrent release and cancel race leaves zero leaked entries", func(t *testing.T) {
-		kl := service.NewKeyedLockForTest()
+		kl := newKeyedLock()
 		var wg sync.WaitGroup
 		for i := range 64 {
 			wg.Add(1)
@@ -124,7 +129,7 @@ func TestKeyedLock(t *testing.T) {
 				defer wg.Done()
 				ctx, cancel := context.WithTimeout(context.Background(), time.Duration(n%5+1)*time.Millisecond)
 				defer cancel()
-				unlock, err := kl.Lock(ctx, "hot_key")
+				unlock, err := kl.lock(ctx, "hot_key")
 				if err == nil {
 					time.Sleep(time.Millisecond)
 					unlock()
@@ -133,13 +138,13 @@ func TestKeyedLock(t *testing.T) {
 			}(i)
 		}
 		wg.Wait()
-		assert.Equal(t, 0, kl.Len())
+		assert.Equal(t, 0, kl.len())
 	})
 }
 
 func TestHostCoordinator(t *testing.T) {
 	t.Run("concurrent AcquireAttach and BeginDelete rejection", func(t *testing.T) {
-		coord := service.NewHostCoordinator()
+		coord := NewHostCoordinator()
 		ctx := context.Background()
 
 		rel1, err := coord.AcquireAttach(ctx, "hosts/hst_take")
@@ -158,7 +163,7 @@ func TestHostCoordinator(t *testing.T) {
 		assert.Equal(t, connect.CodeFailedPrecondition, connect.CodeOf(err))
 
 		rel2()
-		assert.Equal(t, 0, coord.AttachLenForTest())
+		assert.Equal(t, 0, attachLen(coord))
 
 		relDel, err := coord.BeginDelete("hosts/hst_take")
 		require.NoError(t, err)
@@ -167,11 +172,11 @@ func TestHostCoordinator(t *testing.T) {
 		require.Error(t, err)
 		assert.Equal(t, connect.CodeFailedPrecondition, connect.CodeOf(err))
 		relDel()
-		assert.Equal(t, 0, coord.AttachLenForTest())
+		assert.Equal(t, 0, attachLen(coord))
 	})
 
 	t.Run("AcquireAttach waits while deleting is active and honors ctx", func(t *testing.T) {
-		coord := service.NewHostCoordinator()
+		coord := NewHostCoordinator()
 
 		relDel, err := coord.BeginDelete("hosts/hst_take")
 		require.NoError(t, err)
@@ -199,18 +204,18 @@ func TestHostCoordinator(t *testing.T) {
 		relAttach := <-done
 		assert.True(t, acquired.Load())
 		relAttach()
-		assert.Equal(t, 0, coord.AttachLenForTest())
+		assert.Equal(t, 0, attachLen(coord))
 	})
 
 	t.Run("LockHostOS sorts, deduplicates, and avoids deadlocks", func(t *testing.T) {
-		coord := service.NewHostCoordinator()
+		coord := NewHostCoordinator()
 		ctx := context.Background()
 
 		// Duplicates and empty names do not self-deadlock.
 		unlockDup, err := coord.LockHostOS(ctx, "", "hosts/a", "hosts/a")
 		require.NoError(t, err)
 		unlockDup()
-		assert.Equal(t, 0, coord.OSLockLenForTest())
+		assert.Equal(t, 0, coord.osLocks.len())
 
 		// Opposite orders must not deadlock.
 		var wg sync.WaitGroup
@@ -230,7 +235,7 @@ func TestHostCoordinator(t *testing.T) {
 			}()
 		}
 		wg.Wait()
-		assert.Equal(t, 0, coord.OSLockLenForTest())
+		assert.Equal(t, 0, coord.osLocks.len())
 
 		// Partial failure releases earlier locks cleanly.
 		unlockB, err := coord.LockHostOS(ctx, "hosts/b")
@@ -247,6 +252,6 @@ func TestHostCoordinator(t *testing.T) {
 		require.NoError(t, err)
 		unlockA()
 		unlockB()
-		assert.Equal(t, 0, coord.OSLockLenForTest())
+		assert.Equal(t, 0, coord.osLocks.len())
 	})
 }

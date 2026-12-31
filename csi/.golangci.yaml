@@ -21,3 +21,4 @@ linters:
     - gocyclo
     - maintidx
     - gomodguard
+    - testpackage

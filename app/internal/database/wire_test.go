@@ -1,4 +1,4 @@
-package database_test
+package database
 
 import (
 	"context"
@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/jovulic/zfsilo/app/internal/config"
-	"github.com/jovulic/zfsilo/app/internal/database"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/sqlite"
@@ -161,7 +160,7 @@ func TestPrepareSQLiteDSN(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := database.PrepareSQLiteDSN(tc.input)
+			got, err := prepareSQLiteDSN(tc.input)
 			if tc.wantErr != "" {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), tc.wantErr)
@@ -191,7 +190,7 @@ func TestIsInMemorySQLiteDSN(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.dsn, func(t *testing.T) {
-			assert.Equal(t, tc.want, database.IsInMemorySQLiteDSN(tc.dsn))
+			assert.Equal(t, tc.want, isInMemorySQLiteDSN(tc.dsn))
 		})
 	}
 }
@@ -205,7 +204,7 @@ func TestWireDatabasePragmasAndPool(t *testing.T) {
 		conf.Database.DSN = dbPath
 		conf.Database.EncryptionKey = "test-key"
 
-		db, err := database.WireDatabase(ctx, conf)
+		db, err := WireDatabase(ctx, conf)
 		require.NoError(t, err)
 		sqlDB, err := db.DB()
 		require.NoError(t, err)
@@ -230,10 +229,10 @@ func TestWireDatabasePragmasAndPool(t *testing.T) {
 
 		err = db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 			var count int64
-			require.NoError(t, tx.Model(&database.Host{}).Count(&count).Error)
+			require.NoError(t, tx.Model(&Host{}).Count(&count).Error)
 
 			writeErr := db2.WithContext(ctx).Transaction(func(tx2 *gorm.DB) error {
-				return tx2.Create(&database.Host{ID: "hst_blocked"}).Error
+				return tx2.Create(&Host{ID: "hst_blocked"}).Error
 			})
 			require.Error(t, writeErr)
 			assert.Contains(t, writeErr.Error(), "database is locked")
@@ -250,7 +249,7 @@ func TestWireDatabasePragmasAndPool(t *testing.T) {
 			go func(idx int) {
 				defer wg.Done()
 				errCh <- db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-					return tx.Create(&database.Host{ID: "hst_conc_" + string(rune('a'+idx))}).Error
+					return tx.Create(&Host{ID: "hst_conc_" + string(rune('a'+idx))}).Error
 				})
 			}(i)
 		}
@@ -267,7 +266,7 @@ func TestWireDatabasePragmasAndPool(t *testing.T) {
 		conf.Database.DSN = dbPath + "?_timeout=10000&_journal=DELETE&_fk=off"
 		conf.Database.EncryptionKey = "test-key"
 
-		db, err := database.WireDatabase(ctx, conf)
+		db, err := WireDatabase(ctx, conf)
 		require.NoError(t, err)
 		sqlDB, err := db.DB()
 		require.NoError(t, err)
@@ -295,7 +294,7 @@ func TestWireDatabasePragmasAndPool(t *testing.T) {
 				conf.Database.DSN = dsn
 				conf.Database.EncryptionKey = "test-key"
 
-				db, err := database.WireDatabase(ctx, conf)
+				db, err := WireDatabase(ctx, conf)
 				require.NoError(t, err)
 				sqlDB, err := db.DB()
 				require.NoError(t, err)

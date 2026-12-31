@@ -16,3 +16,4 @@ linters:
     - gocognit
     - funlen
     - gomodguard
+    - testpackage

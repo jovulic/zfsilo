@@ -1,4 +1,4 @@
-package command_test
+package command
 
 import (
 	"context"
@@ -17,7 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jovulic/zfsilo/lib/command"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -26,7 +25,7 @@ func TestLocalExecutor(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("it executes a successful command", func(t *testing.T) {
-		executor := command.NewLocalExecutor(command.LocalExecutorConfig{})
+		executor := NewLocalExecutor(LocalExecutorConfig{})
 		result, err := executor.Exec(ctx, `echo "hello world"`)
 		if err != nil {
 			t.Fatalf("expected no error, but got: %v", err)
@@ -48,7 +47,7 @@ func TestLocalExecutor(t *testing.T) {
 	})
 
 	t.Run("it captures stderr correctly", func(t *testing.T) {
-		executor := command.NewLocalExecutor(command.LocalExecutorConfig{})
+		executor := NewLocalExecutor(LocalExecutorConfig{})
 		result, err := executor.Exec(ctx, `echo "error message" >&2`)
 		if err != nil {
 			t.Fatalf("expected no error for successful command with stderr, but got: %v", err)
@@ -67,7 +66,7 @@ func TestLocalExecutor(t *testing.T) {
 	})
 
 	t.Run("it handles non-zero exit codes", func(t *testing.T) {
-		executor := command.NewLocalExecutor(command.LocalExecutorConfig{})
+		executor := NewLocalExecutor(LocalExecutorConfig{})
 		result, err := executor.Exec(ctx, `sh -c 'exit 42'`)
 
 		if err == nil {
@@ -88,7 +87,7 @@ func TestLocalExecutor(t *testing.T) {
 	})
 
 	t.Run("it handles command not found", func(t *testing.T) {
-		executor := command.NewLocalExecutor(command.LocalExecutorConfig{})
+		executor := NewLocalExecutor(LocalExecutorConfig{})
 		result, err := executor.Exec(ctx, "this-command-should-not-exist-12345")
 
 		if err == nil {
@@ -124,7 +123,7 @@ func TestLocalExecutor(t *testing.T) {
 			t.Skipf("skipping sudo test: passwordless sudo does not appear to be configured for user %s. error: %v", currentUser.Username, err)
 		}
 
-		executor := command.NewLocalExecutor(command.LocalExecutorConfig{
+		executor := NewLocalExecutor(LocalExecutorConfig{
 			RunAsRoot: true,
 		})
 
@@ -294,7 +293,7 @@ func TestRemoteExecutor(t *testing.T) {
 	var port uint16
 	fmt.Sscanf(portStr, "%d", &port)
 
-	baseConfig := command.RemoteExecutorConfig{
+	baseConfig := RemoteExecutorConfig{
 		Address:  host,
 		Port:     port,
 		Username: "testuser",
@@ -305,7 +304,7 @@ func TestRemoteExecutor(t *testing.T) {
 	defer cancel()
 
 	t.Run("it performs startup and shutdown correctly", func(t *testing.T) {
-		executor := command.NewRemoteExecutor(baseConfig)
+		executor := NewRemoteExecutor(baseConfig)
 		if err := executor.Startup(ctx); err != nil {
 			t.Fatalf("Startup() failed: %v", err)
 		}
@@ -326,7 +325,7 @@ func TestRemoteExecutor(t *testing.T) {
 	})
 
 	t.Run("it executes a command successfully after startup", func(t *testing.T) {
-		executor := command.NewRemoteExecutor(baseConfig)
+		executor := NewRemoteExecutor(baseConfig)
 		if err := executor.Startup(ctx); err != nil {
 			t.Fatalf("Startup() failed: %v", err)
 		}
@@ -349,7 +348,7 @@ func TestRemoteExecutor(t *testing.T) {
 	})
 
 	t.Run("it executes lazily without explicit startup", func(t *testing.T) {
-		executor := command.NewRemoteExecutor(baseConfig)
+		executor := NewRemoteExecutor(baseConfig)
 		defer executor.Shutdown(ctx) // Ensure cleanup even if test fails
 
 		result, err := executor.Exec(ctx, `echo "hello ssh"`)
@@ -362,7 +361,7 @@ func TestRemoteExecutor(t *testing.T) {
 	})
 
 	t.Run("it handles non-zero exit codes from remote", func(t *testing.T) {
-		executor := command.NewRemoteExecutor(baseConfig)
+		executor := NewRemoteExecutor(baseConfig)
 		defer executor.Shutdown(ctx)
 
 		result, err := executor.Exec(ctx, "exit 99")
@@ -380,7 +379,7 @@ func TestRemoteExecutor(t *testing.T) {
 	})
 
 	t.Run("it handles connection drop and reconnects", func(t *testing.T) {
-		executor := command.NewRemoteExecutor(baseConfig)
+		executor := NewRemoteExecutor(baseConfig)
 
 		// First command should succeed and establish connection.
 		_, err := executor.Exec(ctx, `echo "hello ssh"`)
@@ -426,7 +425,7 @@ func TestIsConnectionClosedErr(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := command.IsConnectionClosedErr(tt.err); got != tt.want {
+			if got := isConnectionClosedErr(tt.err); got != tt.want {
 				t.Errorf("IsConnectionClosedErr(%v) = %v, want %v", tt.err, got, tt.want)
 			}
 		})

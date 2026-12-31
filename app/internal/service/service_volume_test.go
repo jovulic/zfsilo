@@ -304,39 +304,59 @@ func TestVolumeServicePersistence(t *testing.T) {
 		assert.Equal(t, int64(0), count)
 	})
 
-	t.Run("Transaction-scoped getExecutorForHost succeeds on single-conn in-memory DB", func(t *testing.T) {
+	t.Run("PublishVolume pin transaction succeeds on single-conn in-memory DB", func(t *testing.T) {
 		require.NoError(t, db.Create(&database.Host{
-			ID:   "hst_give",
-			Name: "hosts/hst_give",
+			ID:          "hst_give",
+			Name:        "hosts/hst_give",
+			Identifiers: datatypes.NewJSONSlice([]string{"iqn.2006-01.org.linux-iscsi.give"}),
+			Role: datatypes.NewJSONType(database.HostRole{
+				Type:   database.HostRoleTypeServer,
+				Server: &database.HostRoleServer{Endpoint: "10.0.0.1"},
+			}),
 			Connection: datatypes.NewJSONType(database.HostConnection{
 				Type:  database.HostConnectionTypeLocal,
 				Local: &database.HostConnectionLocal{RunAsRoot: false},
 			}),
+		}).Error)
+		require.NoError(t, db.Create(&database.Volume{
+			ID:            "vol_pin_mem",
+			Name:          "volumes/vol_pin_mem",
+			DatasetID:     "tank/vol_pin_mem",
+			CapacityBytes: 1024 * 1024,
+			Status:        database.VolumeStatusINITIAL,
 		}).Error)
 
 		sqlDB, err := db.DB()
 		require.NoError(t, err)
 		assert.Equal(t, 1, sqlDB.Stats().MaxOpenConnections)
 
+		builder := mockExecutorBuilder{
+			build: func(_ *database.Host) (libcommand.Executor, error) {
+				return funcExecutor{fn: func(_ context.Context, cmd string) (*libcommand.CommandResult, error) {
+					if strings.Contains(cmd, "zfs list") || strings.Contains(cmd, "test -d") {
+						return exitResult(0)
+					}
+					return exitResult(0)
+				}}, nil
+			},
+		}
+		pubSvc := service.NewVolumeService(db, &converterimpl.VolumeConverterImpl{}, builder, nil, nil)
+
 		done := make(chan error, 1)
 		go func() {
-			done <- db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-				exec, host, err := svc.GetExecutorForHostForTest(ctx, tx, "hosts/hst_give")
-				if err != nil {
-					return err
-				}
-				if exec == nil || host == nil || host.ID != "hst_give" {
-					return fmt.Errorf("unexpected lookup result: exec=%v host=%v", exec, host)
-				}
-				return nil
-			})
+			_, pubErr := pubSvc.PublishVolume(ctx, connect.NewRequest(&zfsilov1.PublishVolumeRequest{
+				Id:         "vol_pin_mem",
+				ServerHost: "hosts/hst_give",
+				Transport:  zfsilov1.Volume_TRANSPORT_ISCSI,
+			}))
+			done <- pubErr
 		}()
 
 		select {
 		case err := <-done:
 			require.NoError(t, err)
 		case <-time.After(3 * time.Second):
-			t.Fatal("transaction-scoped getExecutorForHost deadlocked")
+			t.Fatal("PublishVolume pin transaction deadlocked on single-conn in-memory DB")
 		}
 	})
 
