@@ -2,6 +2,7 @@ package database
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
@@ -306,5 +307,28 @@ func TestWireDatabasePragmasAndPool(t *testing.T) {
 				assert.Empty(t, entries)
 			})
 		}
+	})
+}
+
+func TestWireDatabaseBusyRetryAndCancellation(t *testing.T) {
+	t.Run("isSQLiteBusyError classifies transient SQLite lock messages", func(t *testing.T) {
+		assert.True(t, isSQLiteBusyError(errors.New("database is locked")))
+		assert.True(t, isSQLiteBusyError(errors.New("Database Table Is Locked")))
+		assert.True(t, isSQLiteBusyError(errors.New("SQLite error: database is busy")))
+		assert.False(t, isSQLiteBusyError(nil))
+		assert.False(t, isSQLiteBusyError(errors.New("permission denied")))
+	})
+
+	t.Run("WireDatabase returns context.Canceled immediately on canceled ctx", func(t *testing.T) {
+		canceledCtx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		var conf config.Config
+		conf.Database.DSN = filepath.Join(t.TempDir(), "canceled.db")
+		conf.Database.EncryptionKey = "test-key"
+
+		db, err := WireDatabase(canceledCtx, conf)
+		assert.Nil(t, db)
+		require.ErrorIs(t, err, context.Canceled)
 	})
 }

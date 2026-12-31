@@ -131,6 +131,49 @@ func isInMemorySQLiteDSN(dsn string) bool {
 	return false
 }
 
+const (
+	sqliteOpenMaxAttempts = 10
+	sqliteOpenBaseBackoff = 10 * time.Millisecond
+)
+
+func isSQLiteBusyError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "database is locked") ||
+		strings.Contains(msg, "database table is locked") ||
+		strings.Contains(msg, "database is busy")
+}
+
+func openSQLiteWithRetry(ctx context.Context, dsn string, cfg *gorm.Config) (*gorm.DB, error) {
+	for attempt := range sqliteOpenMaxAttempts {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		db, err := gorm.Open(sqlite.Open(dsn), cfg)
+		if err == nil {
+			return db, nil
+		}
+		if db != nil {
+			if sqlDB, dbErr := db.DB(); dbErr == nil && sqlDB != nil {
+				_ = sqlDB.Close()
+			}
+		}
+		if !isSQLiteBusyError(err) || attempt == sqliteOpenMaxAttempts-1 {
+			return nil, err
+		}
+		timer := time.NewTimer(sqliteOpenBaseBackoff * time.Duration(attempt+1))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
+	return nil, errors.New("failed to open sqlite database after retries")
+}
+
 func WireDatabase(
 	ctx context.Context,
 	config config.Config,
@@ -140,7 +183,7 @@ func WireDatabase(
 		return nil, fmt.Errorf("invalid database DSN: %w", err)
 	}
 
-	db, err := gorm.Open(sqlite.Open(preparedDSN), &gorm.Config{
+	db, err := openSQLiteWithRetry(ctx, preparedDSN, &gorm.Config{
 		Logger: &SlogContextAdapter{
 			SlowThreshold: 200 * time.Millisecond,
 		},
