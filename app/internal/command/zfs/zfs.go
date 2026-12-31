@@ -103,24 +103,30 @@ type VolumeExistsArguments struct {
 
 // VolumeExists checks if a ZFS volume exists.
 func (z ZFS) VolumeExists(ctx context.Context, args VolumeExistsArguments) (bool, error) {
-	// Use `zfs list -H -o name` to check for the volume.
-	// The -H flag gives script-friendly output (no headers).
-	// We pipe to grep to check for an exact match.
-	cmd := fmt.Sprintf("zfs list -H -o name | grep -x %s", args.Name)
+	// Use an unpiped `zfs list -H -o name -- '<name>'` query so shell pipelines
+	// cannot mask `zfs` failures or cancelations behind `grep`.
+	cmd := fmt.Sprintf("zfs list -H -o name -- '%s'", args.Name)
 	res, err := z.executor.Exec(ctx, cmd)
 	if err != nil {
-		// grep exits with 1 if no match is found. The command executor returns
-		// an error on non-zero exit codes. If stderr is empty and exit code is
-		// 1, it means the volume was not found, which is not an error for us.
-		if res != nil && res.ExitCode == 1 && res.Stderr == "" {
+		if ctx.Err() == nil && res != nil && res.ExitCode == 1 && strings.Contains(res.Stderr, "dataset does not exist") {
 			return false, nil
 		}
-		// For other errors, we return them.
-		return false, err
+		stderr := ""
+		if res != nil {
+			stderr = res.Stderr
+		}
+		return false, fmt.Errorf("failed to check zfs volume '%s': %w, stderr: %s", args.Name, err, stderr)
 	}
-
-	// If grep exits with 0, a match was found.
-	return res.ExitCode == 0, nil
+	if res == nil {
+		return false, fmt.Errorf("failed to check zfs volume '%s': nil result", args.Name)
+	}
+	if ctx.Err() != nil {
+		return false, fmt.Errorf("failed to check zfs volume '%s': %w", args.Name, ctx.Err())
+	}
+	if res.ExitCode != 0 {
+		return false, fmt.Errorf("failed to check zfs volume '%s': unexpected exit code %d, stderr: %s", args.Name, res.ExitCode, res.Stderr)
+	}
+	return true, nil
 }
 
 // SetPropertyArguments represents the arguments for setting a ZFS property.

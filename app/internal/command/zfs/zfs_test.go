@@ -130,3 +130,113 @@ func TestNilResultErrorHandling(t *testing.T) {
 	require.ErrorIs(t, err, dialErr)
 	assert.Contains(t, err.Error(), "stderr: ")
 }
+
+func TestVolumeExistsClassification(t *testing.T) {
+	exitErr := errors.New("exit error")
+
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	tests := []struct {
+		name       string
+		ctx        context.Context
+		res        *command.CommandResult
+		execErr    error
+		wantExists bool
+		wantErr    bool
+	}{
+		{
+			name:       "exit 0 exists",
+			ctx:        context.Background(),
+			res:        &command.CommandResult{ExitCode: 0, Stdout: "tank/vol\n"},
+			wantExists: true,
+		},
+		{
+			name:       "exit 1 dataset does not exist is absent",
+			ctx:        context.Background(),
+			res:        &command.CommandResult{ExitCode: 1, Stderr: "cannot open 'tank/vol': dataset does not exist\n"},
+			execErr:    exitErr,
+			wantExists: false,
+		},
+		{
+			name:    "exit 1 empty stderr is error",
+			ctx:     context.Background(),
+			res:     &command.CommandResult{ExitCode: 1},
+			execErr: exitErr,
+			wantErr: true,
+		},
+		{
+			name:    "exit 1 permission denied is error",
+			ctx:     context.Background(),
+			res:     &command.CommandResult{ExitCode: 1, Stderr: "permission denied"},
+			execErr: exitErr,
+			wantErr: true,
+		},
+		{
+			name:    "exit 1 dataset does not exist with canceled ctx is error",
+			ctx:     canceledCtx,
+			res:     &command.CommandResult{ExitCode: 1, Stderr: "cannot open 'tank/vol': dataset does not exist\n"},
+			execErr: exitErr,
+			wantErr: true,
+		},
+		{
+			name:    "exit 127 is error",
+			ctx:     context.Background(),
+			res:     &command.CommandResult{ExitCode: 127, Stderr: "zfs: command not found"},
+			execErr: exitErr,
+			wantErr: true,
+		},
+		{
+			name:    "exit 137 is error",
+			ctx:     context.Background(),
+			res:     &command.CommandResult{ExitCode: 137},
+			execErr: exitErr,
+			wantErr: true,
+		},
+		{
+			name:    "nil result with err is error",
+			ctx:     context.Background(),
+			res:     nil,
+			execErr: exitErr,
+			wantErr: true,
+		},
+		{
+			name:    "nil result without err is error",
+			ctx:     context.Background(),
+			res:     nil,
+			wantErr: true,
+		},
+		{
+			name:    "canceled ctx without err is error",
+			ctx:     canceledCtx,
+			res:     &command.CommandResult{ExitCode: 0},
+			wantErr: true,
+		},
+		{
+			name:    "non-zero exit code without err is error",
+			ctx:     context.Background(),
+			res:     &command.CommandResult{ExitCode: 2},
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotCmd string
+			client := zfs.With(stubExecutor(func(_ context.Context, cmd string) (*command.CommandResult, error) {
+				gotCmd = cmd
+				return tc.res, tc.execErr
+			}))
+
+			exists, err := client.VolumeExists(tc.ctx, zfs.VolumeExistsArguments{Name: "tank/vol"})
+			assert.Equal(t, "zfs list -H -o name -- 'tank/vol'", gotCmd)
+			if tc.wantErr {
+				require.Error(t, err)
+				assert.False(t, exists)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantExists, exists)
+		})
+	}
+}

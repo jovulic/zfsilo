@@ -44,17 +44,20 @@ func (m FS) WaitForDevice(ctx context.Context, args WaitForDeviceArguments) (str
 		pollInterval = 500 * time.Millisecond // default interval
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	for {
 		select {
-		case <-ctx.Done():
-			return "", fmt.Errorf("timed out waiting for device %s to exist: %w", args.Device, ctx.Err())
+		case <-waitCtx.Done():
+			if ctx.Err() != nil {
+				return "", fmt.Errorf("waiting for device %s canceled: %w", args.Device, ctx.Err())
+			}
+			return "", fmt.Errorf("timed out waiting for device %s to exist after %s", args.Device, timeout)
 		default:
 			// Use ls to find the device file.
-			result, err := m.executor.Exec(ctx, fmt.Sprintf("ls -1 %s 2>/dev/null | head -n 1", args.Device))
-			if err == nil {
+			result, err := m.executor.Exec(waitCtx, fmt.Sprintf("ls -1 %s 2>/dev/null | head -n 1", args.Device))
+			if err == nil && result != nil {
 				path := strings.TrimSpace(result.Stdout)
 				if path != "" {
 					return path, nil // device found
@@ -62,9 +65,12 @@ func (m FS) WaitForDevice(ctx context.Context, args WaitForDeviceArguments) (str
 			}
 			timer := time.NewTimer(pollInterval)
 			select {
-			case <-ctx.Done():
+			case <-waitCtx.Done():
 				timer.Stop()
-				return "", fmt.Errorf("timed out waiting for device %s to exist: %w", args.Device, ctx.Err())
+				if ctx.Err() != nil {
+					return "", fmt.Errorf("waiting for device %s canceled: %w", args.Device, ctx.Err())
+				}
+				return "", fmt.Errorf("timed out waiting for device %s to exist after %s", args.Device, timeout)
 			case <-timer.C:
 			}
 		}

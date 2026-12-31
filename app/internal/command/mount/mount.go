@@ -81,18 +81,28 @@ func (m Mount) IsMounted(ctx context.Context, path string) (bool, error) {
 	cmd := fmt.Sprintf("mountpoint -q '%s'", path)
 	result, err := m.executor.Exec(ctx, cmd)
 	if err != nil {
-		// A non-zero exit code other than shell command errors (126/127) while
-		// ctx is still active means it's not a mountpoint.
-		if ctx.Err() == nil && result != nil && result.ExitCode != 0 && result.ExitCode != 126 && result.ExitCode != 127 {
+		// Only util-linux mountpoint non-mountpoint exit codes (1 and 32) with empty
+		// stderr while ctx is active mean the path is not a mountpoint.
+		if ctx.Err() == nil &&
+			result != nil &&
+			(result.ExitCode == 1 || result.ExitCode == 32) &&
+			strings.TrimSpace(result.Stderr) == "" {
 			return false, nil
 		}
-		// Any other error (e.g., command not found, permissions, canceled ctx,
-		// or transport drop with ExitCode 0 / nil result) is a real error.
 		stderr := ""
 		if result != nil {
 			stderr = result.Stderr
 		}
 		return false, fmt.Errorf("failed to check mountpoint for '%s': %w, stderr: %s", path, err, stderr)
+	}
+	if result == nil {
+		return false, fmt.Errorf("failed to check mountpoint for '%s': nil result", path)
+	}
+	if ctx.Err() != nil {
+		return false, fmt.Errorf("failed to check mountpoint for '%s': %w", path, ctx.Err())
+	}
+	if result.ExitCode != 0 {
+		return false, fmt.Errorf("failed to check mountpoint for '%s': unexpected exit code %d, stderr: %s", path, result.ExitCode, result.Stderr)
 	}
 	// Exit code 0 means it *is* a mountpoint.
 	return true, nil

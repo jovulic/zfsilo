@@ -167,6 +167,45 @@ func TestIsMountedErrorClassification(t *testing.T) {
 			execErr: exitErr,
 			wantErr: true,
 		},
+		{
+			name:    "exit 2 usage error is error",
+			ctx:     context.Background(),
+			res:     &command.CommandResult{ExitCode: 2},
+			execErr: exitErr,
+			wantErr: true,
+		},
+		{
+			name:    "exit 137 killed is error",
+			ctx:     context.Background(),
+			res:     &command.CommandResult{ExitCode: 137},
+			execErr: exitErr,
+			wantErr: true,
+		},
+		{
+			name:    "exit 1 with non-empty stderr is error",
+			ctx:     context.Background(),
+			res:     &command.CommandResult{ExitCode: 1, Stderr: "sudo: a password is required"},
+			execErr: exitErr,
+			wantErr: true,
+		},
+		{
+			name:    "nil result without err is error",
+			ctx:     context.Background(),
+			res:     nil,
+			wantErr: true,
+		},
+		{
+			name:    "canceled ctx without err is error",
+			ctx:     canceledCtx,
+			res:     &command.CommandResult{ExitCode: 0},
+			wantErr: true,
+		},
+		{
+			name:    "non-zero exit code without err is error",
+			ctx:     context.Background(),
+			res:     &command.CommandResult{ExitCode: 1},
+			wantErr: true,
+		},
 	}
 
 	for _, tc := range tests {

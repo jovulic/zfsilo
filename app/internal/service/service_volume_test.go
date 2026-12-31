@@ -97,6 +97,13 @@ func exitResult(code int) (*libcommand.CommandResult, error) {
 	return res, nil
 }
 
+func zfsNotFoundResult() (*libcommand.CommandResult, error) {
+	return &libcommand.CommandResult{
+		ExitCode: 1,
+		Stderr:   "cannot open 'tank/vol': dataset does not exist\n",
+	}, errors.New("exit status 1")
+}
+
 func TestVolumeServicePersistence(t *testing.T) {
 	ctx := context.Background()
 	db := openServiceTestDB(t)
@@ -506,7 +513,7 @@ func TestVolumeServiceLifecycleAndConcurrency(t *testing.T) {
 					build: func(_ *database.Host) (libcommand.Executor, error) {
 						return funcExecutor{fn: func(_ context.Context, cmd string) (*libcommand.CommandResult, error) {
 							if strings.Contains(cmd, "zfs list") {
-								return exitResult(1)
+								return zfsNotFoundResult()
 							}
 							if strings.Contains(cmd, "zfs create") {
 								once.Do(func() { close(enteredOS) })
@@ -837,7 +844,7 @@ func TestVolumeServiceLifecycleAndConcurrency(t *testing.T) {
 				build: func(_ *database.Host) (libcommand.Executor, error) {
 					return funcExecutor{fn: func(_ context.Context, cmd string) (*libcommand.CommandResult, error) {
 						if strings.Contains(cmd, "zfs list") {
-							return exitResult(1)
+							return zfsNotFoundResult()
 						}
 						if strings.Contains(cmd, "zfs create") {
 							return &libcommand.CommandResult{ExitCode: 1, Stderr: "invalid option"}, errors.New("exit 1")
@@ -879,7 +886,7 @@ func TestVolumeServiceLifecycleAndConcurrency(t *testing.T) {
 						if strings.Contains(cmd, "zfs list") {
 							zfsListCalls++
 							if zfsListCalls == 1 {
-								return exitResult(1)
+								return zfsNotFoundResult()
 							}
 							if failCreate {
 								// Ambiguous follow-up probe failure -> retain pin.
@@ -1049,7 +1056,7 @@ func TestVolumeServiceLifecycleAndConcurrency(t *testing.T) {
 						if zvolExists {
 							return exitResult(0)
 						}
-						return exitResult(1)
+						return zfsNotFoundResult()
 					}
 					if strings.Contains(cmd, "zfs set") {
 						setCalled = true

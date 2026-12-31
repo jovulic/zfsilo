@@ -645,7 +645,7 @@ func TestVolumeSyncerEndpointsAndProbes(t *testing.T) {
 						switch {
 						case strings.Contains(cmd, "zfs list"):
 							steps = append(steps, "zfs")
-							return exitResult(1)
+							return zfsNotFoundResult()
 						case strings.Contains(cmd, "zfs create"):
 							steps = append(steps, "zfs-create")
 						case strings.Contains(cmd, "test -d"):

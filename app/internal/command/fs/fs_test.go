@@ -113,3 +113,28 @@ func TestWaitForDeviceHonorsContextCancellation(t *testing.T) {
 	assert.True(t, errors.Is(err, context.Canceled))
 	assert.Less(t, elapsed, time.Second)
 }
+
+func TestWaitForDeviceInternalTimeoutDoesNotWrapDeadlineExceeded(t *testing.T) {
+	client := fs.With(stubExecutor(func(_ context.Context, _ string) (*command.CommandResult, error) {
+		return &command.CommandResult{Stdout: "", ExitCode: 0}, nil
+	}))
+
+	_, err := client.WaitForDevice(context.Background(), fs.WaitForDeviceArguments{
+		Device:       "/dev/disk/by-id/missing",
+		Timeout:      40 * time.Millisecond,
+		PollInterval: 10 * time.Millisecond,
+	})
+	require.Error(t, err)
+	assert.False(t, errors.Is(err, context.DeadlineExceeded))
+	assert.Contains(t, err.Error(), "timed out waiting for device")
+
+	parentCtx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	_, err = client.WaitForDevice(parentCtx, fs.WaitForDeviceArguments{
+		Device:       "/dev/disk/by-id/missing",
+		Timeout:      10 * time.Second,
+		PollInterval: 10 * time.Millisecond,
+	})
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, context.DeadlineExceeded))
+}
