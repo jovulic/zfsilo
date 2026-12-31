@@ -2,7 +2,6 @@
 
 ## Purpose
 Embedded SQLite configuration, per-database field-level encryption hooks, zero-value-safe record persistence, and API/database model conversion for Host and Volume records, as described in [STORAGE](/doc/engineering/05_STORAGE.md), [SECURITY](/doc/engineering/07_SECURITY.md#encryption), [D-0005](/doc/decisions/0005-sqlite-gorm-field-encryption.md), and [D-0013](/doc/decisions/0013-code-generation-boundaries.md).
-
 ## Requirements
 ### Requirement: Field-level encryption across create, update, and reload
 
@@ -52,9 +51,9 @@ Embedded SQLite configuration, per-database field-level encryption hooks, zero-v
 
 `UnpublishVolume` SHALL NOT clear `volumedb.ServerHost`, and `PublishVolume` SHALL reject with `connect.CodeInvalidArgument` any attempt to publish an `INITIAL` Volume with a non-empty `ServerHost` to a different `SERVER` Host, keeping `ServerHost` pinned per C-06 and [D-0006](/doc/decisions/0006-volume-lifecycle-and-reconciliation.md).
 
-`DeleteHost` and `DeleteVolume` SHALL select only non-secret columns (`id`, `name` for `DeleteHost` and `id`, `status`, `server_host`, `dataset_id` for `DeleteVolume`) so corrupt or stale-key ciphertext never blocks deletion. `DeleteHost` SHALL execute its `First`, Volume-reference `Count` (enforcing C-05), and `Delete` inside a single `s.database.WithContext(ctx).Transaction(...)`, mapping `rowsAffected == 0` to `connect.CodeNotFound`.
+`DeleteHost` and `DeleteVolume` SHALL select only non-secret columns (`id`, `name` for `DeleteHost` and `id`, `status`, `server_host`, `dataset_id`, `update_time` for `DeleteVolume`) so corrupt or stale-key ciphertext never blocks deletion. `DeleteHost` SHALL execute its `First`, Volume-reference `Count` (enforcing C-05), and `Delete` inside a single `s.database.WithContext(ctx).Transaction(...)` after acquiring `HostCoordinator.BeginDelete("hosts/" + req.Msg.Id)` (released on return), mapping `rowsAffected == 0` to `connect.CodeNotFound`. When `ServerHost == ""`, `DeleteVolume` SHALL delete directly in one short `BEGIN IMMEDIATE` transaction; when `ServerHost != ""`, `DeleteVolume` SHALL use the narrow non-secret `Select` in both Phase 1 and Tx 2.
 
-Every `Updates` call in `HostService` and `VolumeService` SHALL check `rowsAffected == 0` and return `NotFound` (`gorm.ErrRecordNotFound` inside transactions, mapped to `connect.CodeNotFound` by all handlers including `UnpublishVolume`, `UnstageVolume`, and `UnmountVolume`) without executing OS mutations. `UnstageVolume` SHALL also preserve `connect.CodeOf(err)` before falling back to `connect.CodeInternal`.
+Every `Updates` call in `HostService` and `VolumeService` (including `PublishVolume`'s `Select("server_host")` pin and confirmed-absence unpin updates) SHALL check `rowsAffected == 0` and return `NotFound` (`gorm.ErrRecordNotFound` inside transactions, mapped to `connect.CodeNotFound` by all handlers including `UnpublishVolume`, `UnstageVolume`, and `UnmountVolume`) without executing OS mutations. `VolumeService` lifecycle handlers SHALL perform read-only Phase 1 lookups directly on `s.database` (outside `BEGIN IMMEDIATE`) before executing OS commands and SHALL re-verify `current.UpdateTime.Equal(expectedUpdateTime)` inside detached Tx 2 `BEGIN IMMEDIATE` (`context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)`), returning `connect.CodeNotFound` if concurrently deleted or `connect.CodeAborted` if concurrently modified. `UnstageVolume` SHALL also preserve `connect.CodeOf(err)` before falling back to `connect.CodeInternal`.
 
 `SyncHosts` SHALL check and return any error from its Volume-reference `Count` query and SHALL execute the reference check and `Delete` inside `db.WithContext(ctx).Transaction(...)` (C-05).
 
@@ -104,7 +103,7 @@ For in-memory SQLite DSNs (`base == ":memory:"`, exact lowercase `file::memory:`
 
 `WireDatabase` SHALL wrap startup `AutoMigrate(&Volume{}, &Host{})` in `db.WithContext(ctx).Transaction(...)`. If `InitCrypto` or `AutoMigrate` fails after `gorm.Open`, `WireDatabase` SHALL close the underlying `*sql.DB` before returning the error.
 
-`app` SHALL pass request context via `.WithContext(ctx)` into all `Transaction(...)` calls, and `VolumeService.getExecutorForHost` SHALL query the active transaction handle (`tx`) inside transactions (`s.database` outside).
+`app` SHALL pass request context via `.WithContext(ctx)` into `Transaction(...)` calls (or a detached 5-second `context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)` for post-OS lifecycle commit and unpin transactions so caller cancellation cannot orphan completed OS state), and transaction-scoped Host lookups (`VolumeService.loadHost` in `PublishVolume`'s pin and commit transactions and `ConnectVolume`'s commit transaction) SHALL query the active transaction handle (`tx`) while non-transactional `getExecutorForHost` lookups query `s.database`.
 
 #### Scenario: File-backed DSN receives SQLite concurrency and integrity defaults
 - **WHEN** `WireDatabase` opens a file-backed SQLite path without query parameters
@@ -120,7 +119,7 @@ For in-memory SQLite DSNs (`base == ":memory:"`, exact lowercase `file::memory:`
 
 #### Scenario: In-memory DSN caps open connections before init and avoids transaction deadlock
 - **WHEN** `WireDatabase` opens an in-memory DSN (`:memory:`, `:memory:?cache=shared`, `file::memory:?cache=shared`, or `file:name?mode=memory&cache=shared`)
-- **THEN** the underlying `*sql.DB` has `MaxOpenConns` set to `1` before `InitCrypto` and `AutoMigrate`, no database files are created on disk, and `VolumeService` lifecycle transactions that call `getExecutorForHost` using `tx` complete without self-deadlock
+- **THEN** the underlying `*sql.DB` has `MaxOpenConns` set to `1` before `InitCrypto` and `AutoMigrate`, no database files are created on disk, and `VolumeService` lifecycle transactions that call `VolumeService.loadHost` using `tx` complete without self-deadlock
 
 ### Requirement: Host and Volume model conversion safety and optional field semantics
 
