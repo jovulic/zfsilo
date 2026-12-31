@@ -37,3 +37,19 @@ func (c *HostCoordinator) AttachLenForTest() int {
 func (c *HostCoordinator) OSLockLenForTest() int {
 	return c.osLocks.len()
 }
+
+func (s *VolumeSyncer) SyncPublishForTest(ctx context.Context, volumedb *database.Volume) error {
+	return s.syncPublish(ctx, volumedb)
+}
+
+func (s *VolumeSyncer) SyncConnectForTest(ctx context.Context, volumedb *database.Volume) error {
+	return s.syncConnect(ctx, volumedb)
+}
+
+func (s *VolumeSyncer) SyncStageForTest(ctx context.Context, volumedb *database.Volume) error {
+	return s.syncStage(ctx, volumedb)
+}
+
+func (s *VolumeSyncer) SyncMountForTest(ctx context.Context, volumedb *database.Volume) error {
+	return s.syncMount(ctx, volumedb)
+}

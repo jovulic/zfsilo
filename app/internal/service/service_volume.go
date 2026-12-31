@@ -7,6 +7,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"connectrpc.com/connect"
@@ -32,6 +33,7 @@ const (
 	listVolumesDefaultPageSize = 25
 	listVolumeMaxPageSize      = 100
 	detachedTxTimeout          = 5 * time.Second
+	syncVolumesWorkerCount     = 4
 )
 
 // applyVolumeUpdate modifies an existing Volume object with fields from a
@@ -2018,34 +2020,126 @@ func (s *VolumeService) StatsVolume(ctx context.Context, req *connect.Request[zf
 }
 
 func (s *VolumeService) SyncVolume(ctx context.Context, req *connect.Request[zfsilov1.SyncVolumeRequest]) (*connect.Response[zfsilov1.SyncVolumeResponse], error) {
+	unlock, err := s.volumeLocks.lock(ctx, req.Msg.Id)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
 	volumedb, err := gorm.G[*database.Volume](s.database).Where("id = ?", req.Msg.Id).First(ctx)
 	switch {
 	case err == nil:
 		// okay
 	case errors.Is(err, gorm.ErrRecordNotFound):
 		return nil, connect.NewError(connect.CodeNotFound, errors.New("volume does not exist"))
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return nil, contextToConnectError(err)
 	default:
 		return nil, connect.NewError(connect.CodeUnknown, fmt.Errorf("failed to get volume: %w", err))
 	}
 
 	if err = s.syncer.Sync(ctx, volumedb); err != nil {
+		if code := connect.CodeOf(err); code == connect.CodeCanceled || code == connect.CodeDeadlineExceeded {
+			return nil, err
+		}
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, contextToConnectError(err)
+		}
 		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("failed to sync volume: %w", err))
 	}
 	return connect.NewResponse(&zfsilov1.SyncVolumeResponse{}), nil
 }
 
 func (s *VolumeService) SyncVolumes(ctx context.Context, _ *connect.Request[zfsilov1.SyncVolumesRequest]) (*connect.Response[zfsilov1.SyncVolumesResponse], error) {
-	volumedbs, err := gorm.G[*database.Volume](s.database).Find(ctx)
+	volumes, err := gorm.G[*database.Volume](s.database).Select("id").Find(ctx)
 	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, contextToConnectError(err)
+		}
 		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("failed to list volumes for sync: %w", err))
 	}
+	if len(volumes) == 0 {
+		return connect.NewResponse(&zfsilov1.SyncVolumesResponse{}), nil
+	}
 
-	var syncErrors []string
-	for _, volumedb := range volumedbs {
-		err := s.syncer.Sync(ctx, volumedb)
-		if err != nil {
-			syncErrors = append(syncErrors, fmt.Sprintf("volume %s: %s", volumedb.ID, err))
-		}
+	jobs := make(chan string, len(volumes))
+	for _, v := range volumes {
+		jobs <- v.ID
+	}
+	close(jobs)
+
+	workerCount := min(syncVolumesWorkerCount, len(volumes))
+	var (
+		wg         sync.WaitGroup
+		mu         sync.Mutex
+		syncErrors []string
+	)
+	for range workerCount {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for volumeID := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
+
+				unlock, lockErr := s.volumeLocks.lock(ctx, volumeID)
+				if lockErr != nil {
+					if ctx.Err() != nil {
+						return
+					}
+					mu.Lock()
+					syncErrors = append(syncErrors, fmt.Sprintf("volume %s: %s", volumeID, lockErr))
+					mu.Unlock()
+					continue
+				}
+
+				volumedb, getErr := gorm.G[*database.Volume](s.database).Where("id = ?", volumeID).First(ctx)
+				if getErr != nil {
+					unlock()
+					if errors.Is(getErr, gorm.ErrRecordNotFound) {
+						continue
+					}
+					if ctx.Err() != nil {
+						return
+					}
+					mu.Lock()
+					syncErrors = append(syncErrors, fmt.Sprintf("volume %s: %s", volumeID, getErr))
+					mu.Unlock()
+					continue
+				}
+
+				syncErr := s.syncer.Sync(ctx, volumedb)
+				unlock()
+				if syncErr != nil {
+					if ctx.Err() != nil ||
+						errors.Is(syncErr, context.Canceled) ||
+						errors.Is(syncErr, context.DeadlineExceeded) ||
+						connect.CodeOf(syncErr) == connect.CodeCanceled ||
+						connect.CodeOf(syncErr) == connect.CodeDeadlineExceeded {
+						return
+					}
+					mu.Lock()
+					syncErrors = append(syncErrors, fmt.Sprintf("volume %s: %s", volumeID, syncErr))
+					mu.Unlock()
+				}
+			}
+		}()
+	}
+
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-ctx.Done():
+		return nil, contextToConnectError(ctx.Err())
+	case <-done:
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, contextToConnectError(err)
 	}
 
 	if len(syncErrors) > 0 {

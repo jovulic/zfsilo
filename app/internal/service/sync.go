@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/jovulic/zfsilo/app/internal/command"
 	"github.com/jovulic/zfsilo/app/internal/command/fs"
@@ -14,7 +15,6 @@ import (
 	"github.com/jovulic/zfsilo/app/internal/database"
 	libcommand "github.com/jovulic/zfsilo/lib/command"
 	slogctx "github.com/veqryn/slog-context"
-	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
 
@@ -40,37 +40,72 @@ func NewVolumeSyncer(
 }
 
 func (s *VolumeSyncer) Sync(ctx context.Context, volumedb *database.Volume) error {
+	// Pass 1: top-down teardown for layers above the persisted status.
+	if !volumedb.IsMounted() {
+		if err := s.syncMount(ctx, volumedb); err != nil {
+			return fmt.Errorf("failed to sync mount: %w", err)
+		}
+	}
+	if !volumedb.IsStaged() {
+		if err := s.syncStage(ctx, volumedb); err != nil {
+			return fmt.Errorf("failed to sync stage: %w", err)
+		}
+	}
+	if !volumedb.IsConnected() {
+		if err := s.syncConnect(ctx, volumedb); err != nil {
+			return fmt.Errorf("failed to sync connect: %w", err)
+		}
+	}
+	if !volumedb.IsPublished() {
+		if err := s.syncPublish(ctx, volumedb); err != nil {
+			return fmt.Errorf("failed to sync publish: %w", err)
+		}
+	}
+
+	// Pass 2: bottom-up bring-up for layers up to the persisted status.
 	if err := s.syncZFS(ctx, volumedb); err != nil {
 		return fmt.Errorf("failed to sync zfs: %w", err)
 	}
-
-	if err := s.syncPublish(ctx, volumedb); err != nil {
-		return fmt.Errorf("failed to sync publish: %w", err)
+	if volumedb.IsPublished() {
+		if err := s.syncPublish(ctx, volumedb); err != nil {
+			return fmt.Errorf("failed to sync publish: %w", err)
+		}
 	}
-
-	if err := s.syncConnect(ctx, volumedb); err != nil {
-		return fmt.Errorf("failed to sync connect: %w", err)
+	if volumedb.IsConnected() {
+		if err := s.syncConnect(ctx, volumedb); err != nil {
+			return fmt.Errorf("failed to sync connect: %w", err)
+		}
 	}
-
-	if err := s.syncStage(ctx, volumedb); err != nil {
-		return fmt.Errorf("failed to sync stage: %w", err)
+	if volumedb.IsStaged() {
+		if err := s.syncStage(ctx, volumedb); err != nil {
+			return fmt.Errorf("failed to sync stage: %w", err)
+		}
 	}
-
-	if err := s.syncMount(ctx, volumedb); err != nil {
-		return fmt.Errorf("failed to sync mount: %w", err)
+	if volumedb.IsMounted() {
+		if err := s.syncMount(ctx, volumedb); err != nil {
+			return fmt.Errorf("failed to sync mount: %w", err)
+		}
 	}
 
 	return nil
 }
 
-func (s *VolumeSyncer) getExecutorForHost(ctx context.Context, hostID string) (libcommand.Executor, *database.Host, error) {
+func (s *VolumeSyncer) loadHost(ctx context.Context, hostID string) (*database.Host, error) {
 	if hostID == "" {
-		return nil, nil, fmt.Errorf("host ID is empty")
+		return nil, fmt.Errorf("host ID is empty")
 	}
 	// We search by name.
 	host, err := gorm.G[*database.Host](s.database).Where("name = ?", hostID).First(ctx)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to get host %s: %w", hostID, err)
+		return nil, fmt.Errorf("failed to get host %s: %w", hostID, err)
+	}
+	return host, nil
+}
+
+func (s *VolumeSyncer) getExecutorForHost(ctx context.Context, hostID string) (libcommand.Executor, *database.Host, error) {
+	host, err := s.loadHost(ctx, hostID)
+	if err != nil {
+		return nil, nil, err
 	}
 	executor, err := s.executorFactory.BuildExecutor(host)
 	if err != nil {
@@ -128,44 +163,23 @@ func (s *VolumeSyncer) syncPublish(ctx context.Context, volumedb *database.Volum
 		return err
 	}
 
-	getTargetID := func(volumedb *database.Volume, host *database.Host) string {
-		transport := volumedb.Transport.Data()
-		switch transport.Type {
-		case database.VolumeTransportTypeISCSI:
-			id, _ := host.VolumeIQN(volumedb.ID)
-			return id
-		case database.VolumeTransportTypeNVMEOF_TCP:
-			id, _ := host.VolumeNQN(volumedb.ID)
-			return id
-		case database.VolumeTransportTypeUNSPECIFIED:
-			return ""
-		default:
-			return ""
-		}
-	}
-	checkPublished := func(transport database.VolumeTransport, targetID string) bool {
-		if targetID == "" {
-			return false
-		}
-		var path string
-		switch transport.Type {
-		case database.VolumeTransportTypeISCSI:
-			path = fmt.Sprintf("/sys/kernel/config/target/iscsi/%s", targetID)
-		case database.VolumeTransportTypeNVMEOF_TCP:
-			path = fmt.Sprintf("/sys/kernel/config/nvmet/subsystems/%s", targetID)
-		case database.VolumeTransportTypeUNSPECIFIED:
-			return false
-		default:
-			return false
-		}
-		_, err := literal.With(executor).Run(ctx, fmt.Sprintf("ls -d %s", path))
-		return err == nil
-	}
-
-	transport := volumedb.Transport.Data()
-	targetID := getTargetID(volumedb, host)
 	if volumedb.IsPublished() {
-		isPublished := checkPublished(transport, targetID)
+		transport := volumedb.Transport.Data()
+		targetID, err := getTargetID(host, transport, volumedb.ID)
+		if err != nil {
+			return fmt.Errorf("failed to get target ID: %w", err)
+		}
+
+		unlockOS, err := s.hostCoord.LockHostOS(ctx, host.Name)
+		if err != nil {
+			return err
+		}
+		defer unlockOS()
+
+		isPublished, err := checkTargetPublished(ctx, executor, transport.Type, targetID)
+		if err != nil {
+			return fmt.Errorf("failed to check target publish state: %w", err)
+		}
 		if !isPublished {
 			slogctx.Info(ctx, "publishing volume during sync", "volumeId", volumedb.ID, "transport", transport.Type)
 			switch transport.Type {
@@ -193,30 +207,46 @@ func (s *VolumeSyncer) syncPublish(ctx context.Context, volumedb *database.Volum
 				return fmt.Errorf("no transport specified on volume")
 			}
 		}
-	} else {
-		isPublished := checkPublished(transport, targetID)
+		return nil
+	}
+
+	// For pinned unpublished Volumes, probe both deterministic IQN and NQN
+	// targets regardless of Transport.Type to heal orphans left before Tx 2.
+	unlockOS, err := s.hostCoord.LockHostOS(ctx, host.Name)
+	if err != nil {
+		return err
+	}
+	defer unlockOS()
+
+	if targetIQN, err := host.VolumeIQN(volumedb.ID); err == nil {
+		isPublished, err := checkTargetPublished(ctx, executor, database.VolumeTransportTypeISCSI, targetIQN)
+		if err != nil {
+			return fmt.Errorf("failed to check iscsi target publish state: %w", err)
+		}
 		if isPublished {
-			slogctx.Info(ctx, "unpublishing volume during sync", "volumeId", volumedb.ID)
-			switch transport.Type {
-			case database.VolumeTransportTypeISCSI:
-				err := iscsi.With(executor).UnpublishVolume(ctx, iscsi.UnpublishVolumeArguments{
-					VolumeID:  volumedb.ID,
-					TargetIQN: iscsi.IQN(targetID),
-				})
-				if err != nil {
-					return fmt.Errorf("failed to unpublish iscsi volume: %w", err)
-				}
-			case database.VolumeTransportTypeNVMEOF_TCP:
-				err := nvmeof.With(executor).UnpublishVolume(ctx, nvmeof.UnpublishVolumeArguments{
-					TargetNQN: nvmeof.NQN(targetID),
-				})
-				if err != nil {
-					return fmt.Errorf("failed to unpublish nvmeof volume: %w", err)
-				}
-			case database.VolumeTransportTypeUNSPECIFIED:
-				return fmt.Errorf("no transport specified for volume publish")
-			default:
-				return fmt.Errorf("no transport specified on volume")
+			slogctx.Info(ctx, "unpublishing orphaned iscsi volume during sync", "volumeId", volumedb.ID)
+			err := iscsi.With(executor).UnpublishVolume(ctx, iscsi.UnpublishVolumeArguments{
+				VolumeID:  volumedb.ID,
+				TargetIQN: iscsi.IQN(targetIQN),
+			})
+			if err != nil {
+				return fmt.Errorf("failed to unpublish iscsi volume: %w", err)
+			}
+		}
+	}
+
+	if targetNQN, err := host.VolumeNQN(volumedb.ID); err == nil {
+		isPublished, err := checkTargetPublished(ctx, executor, database.VolumeTransportTypeNVMEOF_TCP, targetNQN)
+		if err != nil {
+			return fmt.Errorf("failed to check nvmeof target publish state: %w", err)
+		}
+		if isPublished {
+			slogctx.Info(ctx, "unpublishing orphaned nvmeof volume during sync", "volumeId", volumedb.ID)
+			err := nvmeof.With(executor).UnpublishVolume(ctx, nvmeof.UnpublishVolumeArguments{
+				TargetNQN: nvmeof.NQN(targetNQN),
+			})
+			if err != nil {
+				return fmt.Errorf("failed to unpublish nvmeof volume: %w", err)
 			}
 		}
 	}
@@ -226,6 +256,9 @@ func (s *VolumeSyncer) syncPublish(ctx context.Context, volumedb *database.Volum
 
 func (s *VolumeSyncer) syncConnect(ctx context.Context, volumedb *database.Volume) error {
 	if volumedb.ServerHost == "" || volumedb.ClientHost == "" {
+		if volumedb.IsConnected() {
+			return fmt.Errorf("connected volume %s is missing server_host or client_host", volumedb.ID)
+		}
 		return nil
 	}
 	publishExecutor, publishHost, err := s.getExecutorForHost(ctx, volumedb.ServerHost)
@@ -237,77 +270,36 @@ func (s *VolumeSyncer) syncConnect(ctx context.Context, volumedb *database.Volum
 		return err
 	}
 
-	getTargetID := func(volumedb *database.Volume, host *database.Host) string {
-		switch volumedb.Transport.Data().Type {
-		case database.VolumeTransportTypeISCSI:
-			id, _ := host.VolumeIQN(volumedb.ID)
-			return id
-		case database.VolumeTransportTypeNVMEOF_TCP:
-			id, _ := host.VolumeNQN(volumedb.ID)
-			return id
-		case database.VolumeTransportTypeUNSPECIFIED:
-			return ""
-		default:
-			return ""
-		}
+	transport := volumedb.Transport.Data()
+	targetID, err := getTargetID(publishHost, transport, volumedb.ID)
+	if err != nil {
+		return fmt.Errorf("failed to get target ID: %w", err)
 	}
-	getClientID := func(transport datatypes.JSONType[database.VolumeTransport], host *database.Host) string {
-		switch transport.Data().Type {
-		case database.VolumeTransportTypeISCSI:
-			id, _ := host.IQN()
-			return id
-		case database.VolumeTransportTypeNVMEOF_TCP:
-			id, _ := host.NQN()
-			return id
-		case database.VolumeTransportTypeUNSPECIFIED:
-			return ""
-		default:
-			return ""
-		}
+	clientID, err := getClientID(connectHost, transport)
+	if err != nil {
+		return fmt.Errorf("failed to get client ID: %w", err)
 	}
-	checkAuthorized := func(transport datatypes.JSONType[database.VolumeTransport], targetID, clientID string) bool {
-		var path string
-		switch transport.Data().Type {
-		case database.VolumeTransportTypeISCSI:
-			path = fmt.Sprintf("/sys/kernel/config/target/iscsi/%s/tpgt_1/acls/%s", targetID, clientID)
-		case database.VolumeTransportTypeNVMEOF_TCP:
-			path = fmt.Sprintf("/sys/kernel/config/nvmet/subsystems/%s/allowed_hosts/%s", targetID, clientID)
-		case database.VolumeTransportTypeUNSPECIFIED:
-			return false
-		default:
-			return false
-		}
-		_, err := literal.With(publishExecutor).Run(ctx, fmt.Sprintf("ls -d %s", path))
-		return err == nil
+	targetAddress, targetPassword, err := getServerConnection(publishHost)
+	if err != nil {
+		return fmt.Errorf("failed to get server connection: %w", err)
 	}
-	checkConnected := func(transport datatypes.JSONType[database.VolumeTransport], targetID string) bool {
-		var cmd string
-		switch transport.Data().Type {
-		case database.VolumeTransportTypeISCSI:
-			cmd = fmt.Sprintf("iscsiadm -m session | grep -q %s", targetID)
-		case database.VolumeTransportTypeNVMEOF_TCP:
-			cmd = fmt.Sprintf("nvme list-subsys -n %s", targetID)
-		case database.VolumeTransportTypeUNSPECIFIED:
-			return false
-		default:
-			return false
-		}
-		_, err := literal.With(connectExecutor).Run(ctx, cmd)
-		return err == nil
-	}
-
-	targetID := getTargetID(volumedb, publishHost)
-	clientID := getClientID(volumedb.Transport, connectHost)
-	targetAddress := publishHost.Connection.Data().Remote.Address
-	targetPassword := publishHost.Key
 	initiatorPassword := connectHost.Key
+
+	unlockOS, err := s.hostCoord.LockHostOS(ctx, publishHost.Name, connectHost.Name)
+	if err != nil {
+		return err
+	}
+	defer unlockOS()
 
 	if volumedb.IsConnected() {
 		// Reconcile authorization.
-		isAuthorized := checkAuthorized(volumedb.Transport, targetID, clientID)
+		isAuthorized, err := checkClientAuthorized(ctx, publishExecutor, transport.Type, targetID, clientID)
+		if err != nil {
+			return fmt.Errorf("failed to check client authorization: %w", err)
+		}
 		if !isAuthorized {
 			slogctx.Info(ctx, "authorizing client during sync", "volumeId", volumedb.ID, "clientId", clientID)
-			switch volumedb.Transport.Data().Type {
+			switch transport.Type {
 			case database.VolumeTransportTypeISCSI:
 				err := iscsi.With(publishExecutor).Authorize(ctx, iscsi.AuthorizeArguments{
 					TargetIQN:         iscsi.IQN(targetID),
@@ -329,17 +321,20 @@ func (s *VolumeSyncer) syncConnect(ctx context.Context, volumedb *database.Volum
 					return fmt.Errorf("failed to authorize nvmeof client: %w", err)
 				}
 			case database.VolumeTransportTypeUNSPECIFIED:
-				return fmt.Errorf("no transport specified for volume publish")
+				return fmt.Errorf("no transport specified for volume connect")
 			default:
 				return fmt.Errorf("no transport specified on volume")
 			}
 		}
 
 		// Reconcile connection.
-		isConnected := checkConnected(volumedb.Transport, targetID)
+		isConnected, err := checkTargetConnected(ctx, connectExecutor, transport.Type, targetID)
+		if err != nil {
+			return fmt.Errorf("failed to check target connection: %w", err)
+		}
 		if !isConnected {
 			slogctx.Info(ctx, "connecting volume during sync", "volumeId", volumedb.ID)
-			switch volumedb.Transport.Data().Type {
+			switch transport.Type {
 			case database.VolumeTransportTypeISCSI:
 				err := iscsi.With(connectExecutor).ConnectTarget(ctx, iscsi.ConnectTargetArguments{
 					TargetIQN:         iscsi.IQN(targetID),
@@ -363,17 +358,20 @@ func (s *VolumeSyncer) syncConnect(ctx context.Context, volumedb *database.Volum
 					return fmt.Errorf("failed to connect nvmeof volume: %w", err)
 				}
 			case database.VolumeTransportTypeUNSPECIFIED:
-				return fmt.Errorf("no transport specified for volume publish")
+				return fmt.Errorf("no transport specified for volume connect")
 			default:
 				return fmt.Errorf("no transport specified on volume")
 			}
 		}
 	} else {
 		// Reconcile connection.
-		isConnected := checkConnected(volumedb.Transport, targetID)
+		isConnected, err := checkTargetConnected(ctx, connectExecutor, transport.Type, targetID)
+		if err != nil {
+			return fmt.Errorf("failed to check target connection: %w", err)
+		}
 		if isConnected {
 			slogctx.Info(ctx, "disconnecting volume during sync", "volumeId", volumedb.ID)
-			switch volumedb.Transport.Data().Type {
+			switch transport.Type {
 			case database.VolumeTransportTypeISCSI:
 				err := iscsi.With(connectExecutor).DisconnectTarget(ctx, iscsi.DisconnectTargetArguments{
 					TargetIQN:     iscsi.IQN(targetID),
@@ -390,17 +388,20 @@ func (s *VolumeSyncer) syncConnect(ctx context.Context, volumedb *database.Volum
 					return fmt.Errorf("failed to disconnect nvmeof volume: %w", err)
 				}
 			case database.VolumeTransportTypeUNSPECIFIED:
-				return fmt.Errorf("no transport specified for volume publish")
+				return fmt.Errorf("no transport specified for volume disconnect")
 			default:
 				return fmt.Errorf("no transport specified on volume")
 			}
 		}
 
 		// Reconcile authorization.
-		isAuthorized := checkAuthorized(volumedb.Transport, targetID, clientID)
+		isAuthorized, err := checkClientAuthorized(ctx, publishExecutor, transport.Type, targetID, clientID)
+		if err != nil {
+			return fmt.Errorf("failed to check client authorization: %w", err)
+		}
 		if isAuthorized {
 			slogctx.Info(ctx, "unauthorizing client during sync", "volumeId", volumedb.ID, "clientId", clientID)
-			switch volumedb.Transport.Data().Type {
+			switch transport.Type {
 			case database.VolumeTransportTypeISCSI:
 				err := iscsi.With(publishExecutor).Unauthorize(ctx, iscsi.UnauthorizeArguments{
 					TargetIQN:    iscsi.IQN(targetID),
@@ -418,7 +419,7 @@ func (s *VolumeSyncer) syncConnect(ctx context.Context, volumedb *database.Volum
 					return fmt.Errorf("failed to unauthorize nvmeof client: %w", err)
 				}
 			case database.VolumeTransportTypeUNSPECIFIED:
-				return fmt.Errorf("no transport specified for volume publish")
+				return fmt.Errorf("no transport specified for volume disconnect")
 			default:
 				return fmt.Errorf("no transport specified on volume")
 			}
@@ -429,53 +430,51 @@ func (s *VolumeSyncer) syncConnect(ctx context.Context, volumedb *database.Volum
 }
 
 func (s *VolumeSyncer) syncStage(ctx context.Context, volumedb *database.Volume) error {
-	if volumedb.ServerHost == "" || volumedb.ClientHost == "" || volumedb.StagingPath == "" {
+	if volumedb.ClientHost == "" || volumedb.StagingPath == "" {
 		return nil
 	}
 
-	publishExecutor, publishHost, err := s.getExecutorForHost(ctx, volumedb.ServerHost)
-	if err != nil {
-		return err
-	}
-	_ = publishExecutor
+	stagingPath := cleanPath(volumedb.StagingPath)
+
 	connectExecutor, _, err := s.getExecutorForHost(ctx, volumedb.ClientHost)
 	if err != nil {
 		return err
 	}
 
-	checkMounted := func(mountPath string) bool {
-		isMounted, _ := mount.With(connectExecutor).IsMounted(ctx, mountPath)
-		return isMounted
+	isMounted, err := mount.With(connectExecutor).IsMounted(ctx, stagingPath)
+	if err != nil {
+		return fmt.Errorf("failed to check staging path mount: %w", err)
 	}
 
 	if volumedb.IsStaged() {
-		isMounted := checkMounted(volumedb.StagingPath)
 		if !isMounted {
-			slogctx.Info(ctx, "staging volume during sync", "volumeId", volumedb.ID, "stagingPath", volumedb.StagingPath)
-
-			getTargetID := func(volumedb *database.Volume, host *database.Host) string {
-				switch volumedb.Transport.Data().Type {
-				case database.VolumeTransportTypeISCSI:
-					id, _ := host.VolumeIQN(volumedb.ID)
-					return id
-				case database.VolumeTransportTypeNVMEOF_TCP:
-					id, _ := host.VolumeNQN(volumedb.ID)
-					return id
-				case database.VolumeTransportTypeUNSPECIFIED:
-					return ""
-				default:
-					return ""
-				}
+			if volumedb.ServerHost == "" {
+				return fmt.Errorf("staged volume %s is missing server_host", volumedb.ID)
 			}
-			targetID := getTargetID(volumedb, publishHost)
-			targetAddress := publishHost.Connection.Data().Remote.Address
+			slogctx.Info(ctx, "staging volume during sync", "volumeId", volumedb.ID, "stagingPath", stagingPath)
+
+			publishHost, err := s.loadHost(ctx, volumedb.ServerHost)
+			if err != nil {
+				return err
+			}
+			targetID, err := getTargetID(publishHost, volumedb.Transport.Data(), volumedb.ID)
+			if err != nil {
+				return fmt.Errorf("failed to get target ID: %w", err)
+			}
+			targetAddress, _, err := getServerConnection(publishHost)
+			if err != nil {
+				return fmt.Errorf("failed to get server connection: %w", err)
+			}
 			devicePattern, err := volumedb.DevicePathClient(targetAddress, targetID)
 			if err != nil {
 				return fmt.Errorf("failed to get device path: %w", err)
 			}
-			devicePath, err := fs.With(connectExecutor).ResolveDevice(ctx, devicePattern)
+			devicePath, err := fs.With(connectExecutor).WaitForDevice(ctx, fs.WaitForDeviceArguments{
+				Device:  devicePattern,
+				Timeout: 30 * time.Second,
+			})
 			if err != nil {
-				return fmt.Errorf("failed to resolve device path: %w", err)
+				return fmt.Errorf("failed to wait for block device %s: %w", devicePattern, err)
 			}
 
 			if volumedb.Mode == database.VolumeModeFILESYSTEM {
@@ -494,14 +493,14 @@ func (s *VolumeSyncer) syncStage(ctx context.Context, volumedb *database.Volume)
 				}
 			}
 
-			_, err = literal.With(connectExecutor).Run(ctx, fmt.Sprintf("mkdir -m 0750 -p %s", volumedb.StagingPath))
+			_, err = literal.With(connectExecutor).Run(ctx, fmt.Sprintf("mkdir -m 0750 -p %s", stagingPath))
 			if err != nil {
 				return fmt.Errorf("failed to create staging path: %w", err)
 			}
 
 			mountArgs := mount.MountArguments{
 				SourcePath: devicePath,
-				TargetPath: volumedb.StagingPath,
+				TargetPath: stagingPath,
 			}
 			if volumedb.Mode == database.VolumeModeFILESYSTEM {
 				mountArgs.FSType = "ext4"
@@ -515,16 +514,13 @@ func (s *VolumeSyncer) syncStage(ctx context.Context, volumedb *database.Volume)
 				return fmt.Errorf("failed to stage volume: %w", err)
 			}
 		}
-	} else {
-		isMounted := checkMounted(volumedb.StagingPath)
-		if isMounted {
-			slogctx.Info(ctx, "unstaging volume during sync", "volumeId", volumedb.ID)
-			err := mount.With(connectExecutor).Umount(ctx, mount.UmountArguments{
-				Path: volumedb.StagingPath,
-			})
-			if err != nil {
-				return fmt.Errorf("failed to unstage volume: %w", err)
-			}
+	} else if isMounted {
+		slogctx.Info(ctx, "unstaging volume during sync", "volumeId", volumedb.ID)
+		err := mount.With(connectExecutor).Umount(ctx, mount.UmountArguments{
+			Path: stagingPath,
+		})
+		if err != nil {
+			return fmt.Errorf("failed to unstage volume: %w", err)
 		}
 	}
 
@@ -532,7 +528,7 @@ func (s *VolumeSyncer) syncStage(ctx context.Context, volumedb *database.Volume)
 }
 
 func (s *VolumeSyncer) syncMount(ctx context.Context, volumedb *database.Volume) error {
-	if volumedb.ClientHost == "" || volumedb.StagingPath == "" {
+	if volumedb.ClientHost == "" || len(volumedb.TargetPaths) == 0 {
 		return nil
 	}
 
@@ -541,50 +537,57 @@ func (s *VolumeSyncer) syncMount(ctx context.Context, volumedb *database.Volume)
 		return err
 	}
 
-	checkMounted := func(mountPath string) bool {
-		isMounted, _ := mount.With(connectExecutor).IsMounted(ctx, mountPath)
-		return isMounted
-	}
+	if volumedb.IsMounted() {
+		if volumedb.StagingPath == "" {
+			return fmt.Errorf("mounted volume %s is missing staging_path", volumedb.ID)
+		}
+		stagingPath := cleanPath(volumedb.StagingPath)
 
-	// Reconcile TargetPaths.
-	for _, targetPath := range volumedb.TargetPaths {
-		isMounted := checkMounted(targetPath)
-		if !isMounted {
-			slogctx.Info(ctx, "mounting volume during sync", "volumeId", volumedb.ID, "targetPath", targetPath)
-
-			if volumedb.Mode == database.VolumeModeBLOCK {
-				_, err := literal.With(connectExecutor).Run(ctx, fmt.Sprintf("install -m 0644 /dev/null %s", targetPath))
-				if err != nil {
-					return fmt.Errorf("failed to touch mount path: %w", err)
-				}
-			} else {
-				_, err := literal.With(connectExecutor).Run(ctx, fmt.Sprintf("mkdir -m 0750 -p %s", targetPath))
-				if err != nil {
-					return fmt.Errorf("failed to touch mount path: %w", err)
-				}
-			}
-
-			err := mount.With(connectExecutor).Mount(ctx, mount.MountArguments{
-				SourcePath: volumedb.StagingPath,
-				TargetPath: targetPath,
-				Options:    []string{"bind"},
-			})
+		for _, rawTargetPath := range volumedb.TargetPaths {
+			targetPath := cleanPath(rawTargetPath)
+			isMounted, err := mount.With(connectExecutor).IsMounted(ctx, targetPath)
 			if err != nil {
-				return fmt.Errorf("failed to bind mount volume: %w", err)
+				return fmt.Errorf("failed to check mount path '%s': %w", targetPath, err)
 			}
+			if !isMounted {
+				slogctx.Info(ctx, "mounting volume during sync", "volumeId", volumedb.ID, "targetPath", targetPath)
 
-			if volumedb.Mode == database.VolumeModeFILESYSTEM {
-				_, err = literal.With(connectExecutor).Run(ctx, fmt.Sprintf("chmod 0777 %s", targetPath))
+				if volumedb.Mode == database.VolumeModeBLOCK {
+					_, err := literal.With(connectExecutor).Run(ctx, fmt.Sprintf("install -m 0644 /dev/null %s", targetPath))
+					if err != nil {
+						return fmt.Errorf("failed to touch mount path: %w", err)
+					}
+				} else {
+					_, err := literal.With(connectExecutor).Run(ctx, fmt.Sprintf("mkdir -m 0750 -p %s", targetPath))
+					if err != nil {
+						return fmt.Errorf("failed to touch mount path: %w", err)
+					}
+				}
+
+				err := mount.With(connectExecutor).Mount(ctx, mount.MountArguments{
+					SourcePath: stagingPath,
+					TargetPath: targetPath,
+					Options:    []string{"bind"},
+				})
 				if err != nil {
-					return fmt.Errorf("failed to chmod mount path: %w", err)
+					return fmt.Errorf("failed to bind mount volume: %w", err)
+				}
+
+				if volumedb.Mode == database.VolumeModeFILESYSTEM {
+					_, err = literal.With(connectExecutor).Run(ctx, fmt.Sprintf("chmod 0777 %s", targetPath))
+					if err != nil {
+						return fmt.Errorf("failed to chmod mount path: %w", err)
+					}
 				}
 			}
 		}
-	}
-
-	if !volumedb.IsMounted() {
-		for _, targetPath := range volumedb.TargetPaths {
-			isMounted := checkMounted(targetPath)
+	} else {
+		for _, rawTargetPath := range volumedb.TargetPaths {
+			targetPath := cleanPath(rawTargetPath)
+			isMounted, err := mount.With(connectExecutor).IsMounted(ctx, targetPath)
+			if err != nil {
+				return fmt.Errorf("failed to check mount path '%s': %w", targetPath, err)
+			}
 			if isMounted {
 				slogctx.Info(ctx, "unmounting volume during sync", "volumeId", volumedb.ID, "targetPath", targetPath)
 				err := mount.With(connectExecutor).Umount(ctx, mount.UmountArguments{
