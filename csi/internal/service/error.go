@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"strings"
 
 	"connectrpc.com/connect"
@@ -9,9 +10,15 @@ import (
 )
 
 // isErrorID returns true if the error is an InvalidArgument error specifically
-// related to a malformed ID.
+// related to a malformed ID. Inspect connectErr.Message() rather than
+// err.Error() because connect.CodeInvalidArgument.String() is
+// "invalid_argument", which contains the substring "id".
 func isErrorID(err error) bool {
-	return connect.CodeOf(err) == connect.CodeInvalidArgument && strings.Contains(err.Error(), "id")
+	var connectErr *connect.Error
+	if !errors.As(err, &connectErr) {
+		return false
+	}
+	return connectErr.Code() == connect.CodeInvalidArgument && strings.Contains(connectErr.Message(), "id")
 }
 
 // mapError translates backend connect errors and local errors into gRPC status

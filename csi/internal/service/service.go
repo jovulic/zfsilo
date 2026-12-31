@@ -88,6 +88,7 @@ type CSIService struct {
 	lock          sync.Mutex
 	started       bool
 	volumeClient  zfsilov1connect.VolumeServiceClient
+	hostClient    zfsilov1connect.HostServiceClient
 	serviceClient zfsilov1connect.ServiceClient
 }
 
@@ -122,6 +123,11 @@ func (s *CSIService) Start(ctx context.Context) error {
 		s.zfsiloAddress,
 		connect.WithInterceptors(s.authInterceptor()),
 	)
+	s.hostClient = zfsilov1connect.NewHostServiceClient(
+		httpClient,
+		s.zfsiloAddress,
+		connect.WithInterceptors(s.authInterceptor()),
+	)
 	s.serviceClient = zfsilov1connect.NewServiceClient(
 		httpClient,
 		s.zfsiloAddress,
@@ -141,6 +147,7 @@ func (s *CSIService) Stop(ctx context.Context) error {
 	}
 
 	s.volumeClient = nil
+	s.hostClient = nil
 	s.serviceClient = nil
 
 	s.started = false
@@ -314,14 +321,31 @@ func (s *CSIService) ControllerPublishVolume(ctx context.Context, req *csi.Contr
 		transport = *vol.Transport
 	}
 
+	// Verify node exists before publishing (preserves C-03 when storage_host is omitted).
+	hostID, ok := strings.CutPrefix(nodeID, "hosts/")
+	if !ok || hostID == "" {
+		return nil, status.Errorf(codes.NotFound, "node %s not found", nodeID)
+	}
+	if _, err := s.hostClient.GetHost(ctx, connect.NewRequest(&zfsilov1.GetHostRequest{Id: hostID})); err != nil {
+		if connect.CodeOf(err) == connect.CodeNotFound || isErrorID(err) {
+			return nil, status.Errorf(codes.NotFound, "node %s not found", nodeID)
+		}
+		return nil, mapError(err)
+	}
+
+	serverHost := req.GetVolumeContext()["storage_host"]
+	if serverHost == "" && vol.ServerHost != nil {
+		serverHost = *vol.ServerHost
+	}
+
 	// Publish (make target available).
 	_, err = s.volumeClient.PublishVolume(ctx, connect.NewRequest(&zfsilov1.PublishVolumeRequest{
 		Id:         id,
 		Transport:  transport,
-		ServerHost: req.GetVolumeContext()["storage_host"],
+		ServerHost: serverHost,
 	}))
 	if err != nil {
-		return nil, mapErrorID(err)
+		return nil, mapError(err)
 	}
 
 	// Connect (associate with node and login).

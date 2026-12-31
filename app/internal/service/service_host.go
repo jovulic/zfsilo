@@ -104,15 +104,21 @@ type HostService struct {
 
 	database  *gorm.DB
 	converter converteriface.HostConverter
+	hostCoord *HostCoordinator
 }
 
 func NewHostService(
 	database *gorm.DB,
 	converter converteriface.HostConverter,
+	hostCoord *HostCoordinator,
 ) *HostService {
+	if hostCoord == nil {
+		hostCoord = NewHostCoordinator()
+	}
 	return &HostService{
 		database:  database,
 		converter: converter,
+		hostCoord: hostCoord,
 	}
 }
 
@@ -309,7 +315,13 @@ func (s *HostService) UpdateHost(ctx context.Context, req *connect.Request[zfsil
 }
 
 func (s *HostService) DeleteHost(ctx context.Context, req *connect.Request[zfsilov1.DeleteHostRequest]) (*connect.Response[zfsilov1.DeleteHostResponse], error) {
-	err := s.database.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	release, err := s.hostCoord.BeginDelete("hosts/" + req.Msg.Id)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
+	err = s.database.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		hostdb, err := gorm.G[*database.Host](tx).Select("id", "name").Where("id = ?", req.Msg.Id).First(ctx)
 		if err != nil {
 			return err

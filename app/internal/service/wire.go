@@ -25,12 +25,17 @@ import (
 )
 
 var WireSet = wire.NewSet(
+	WireHostCoordinator,
 	WireService,
 	WireVolumeSyncer,
 	WireVolumeService,
 	WireHostService,
 	WireServer,
 )
+
+func WireHostCoordinator() *HostCoordinator {
+	return NewHostCoordinator()
+}
 
 func WireService(
 	database *gorm.DB,
@@ -42,15 +47,17 @@ func WireService(
 func WireHostService(
 	database *gorm.DB,
 	converter converteriface.HostConverter,
+	hostCoord *HostCoordinator,
 ) *HostService {
-	return NewHostService(database, converter)
+	return NewHostService(database, converter, hostCoord)
 }
 
 func WireVolumeSyncer(
 	database *gorm.DB,
 	executorFactory *command.ExecutorFactory,
+	hostCoord *HostCoordinator,
 ) *VolumeSyncer {
-	return NewVolumeSyncer(database, executorFactory)
+	return NewVolumeSyncer(database, executorFactory, hostCoord)
 }
 
 func WireVolumeService(
@@ -58,8 +65,9 @@ func WireVolumeService(
 	converter converteriface.VolumeConverter,
 	executorFactory *command.ExecutorFactory,
 	syncer *VolumeSyncer,
+	hostCoord *HostCoordinator,
 ) *VolumeService {
-	return NewVolumeService(database, converter, executorFactory, syncer)
+	return NewVolumeService(database, converter, executorFactory, syncer, hostCoord)
 }
 
 func WireServer(

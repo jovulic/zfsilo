@@ -21,15 +21,21 @@ import (
 type VolumeSyncer struct {
 	database        *gorm.DB
 	executorFactory command.ExecutorBuilder
+	hostCoord       *HostCoordinator
 }
 
 func NewVolumeSyncer(
 	database *gorm.DB,
 	executorFactory command.ExecutorBuilder,
+	hostCoord *HostCoordinator,
 ) *VolumeSyncer {
+	if hostCoord == nil {
+		hostCoord = NewHostCoordinator()
+	}
 	return &VolumeSyncer{
 		database:        database,
 		executorFactory: executorFactory,
+		hostCoord:       hostCoord,
 	}
 }
 

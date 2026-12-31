@@ -18,7 +18,7 @@ import (
 func TestHostServicePersistence(t *testing.T) {
 	ctx := context.Background()
 	db := openServiceTestDB(t)
-	svc := service.NewHostService(db, &converterimpl.HostConverterImpl{})
+	svc := service.NewHostService(db, &converterimpl.HostConverterImpl{}, nil)
 
 	createResp, err := svc.CreateHost(ctx, connect.NewRequest(&zfsilov1.CreateHostRequest{
 		Host: &zfsilov1.Host{
@@ -180,7 +180,7 @@ func TestHostServicePersistence(t *testing.T) {
 
 	t.Run("DeleteHost returns error and retains Host when volume reference count fails", func(t *testing.T) {
 		subDB := openServiceTestDB(t)
-		subSvc := service.NewHostService(subDB, &converterimpl.HostConverterImpl{})
+		subSvc := service.NewHostService(subDB, &converterimpl.HostConverterImpl{}, nil)
 		require.NoError(t, subDB.Create(&database.Host{
 			ID:   "hst_keep",
 			Name: "hosts/hst_keep",
@@ -195,5 +195,49 @@ func TestHostServicePersistence(t *testing.T) {
 		var count int64
 		require.NoError(t, subDB.Model(&database.Host{}).Where("id = ?", "hst_keep").Count(&count).Error)
 		assert.Equal(t, int64(1), count)
+	})
+
+	t.Run("DeleteHost rejects in-flight attach and blocks new attach during delete", func(t *testing.T) {
+		subDB := openServiceTestDB(t)
+		coord := service.NewHostCoordinator()
+		subSvc := service.NewHostService(subDB, &converterimpl.HostConverterImpl{}, coord)
+		require.NoError(t, subDB.Create(&database.Host{
+			ID:   "hst_busy",
+			Name: "hosts/hst_busy",
+			Key:  "busy-key",
+		}).Error)
+
+		releaseAttach, err := coord.AcquireAttach(ctx, "hosts/hst_busy")
+		require.NoError(t, err)
+
+		_, err = subSvc.DeleteHost(ctx, connect.NewRequest(&zfsilov1.DeleteHostRequest{Id: "hst_busy"}))
+		require.Error(t, err)
+		assert.Equal(t, connect.CodeFailedPrecondition, connect.CodeOf(err))
+
+		releaseAttach()
+
+		// Hold BeginDelete and verify AcquireAttach waits until released.
+		releaseDel, err := coord.BeginDelete("hosts/hst_busy")
+		require.NoError(t, err)
+
+		attachDone := make(chan func(), 1)
+		go func() {
+			rel, attachErr := coord.AcquireAttach(ctx, "hosts/hst_busy")
+			require.NoError(t, attachErr)
+			attachDone <- rel
+		}()
+
+		select {
+		case <-attachDone:
+			t.Fatal("AcquireAttach succeeded while deleting was active")
+		case <-time.After(25 * time.Millisecond):
+		}
+
+		releaseDel()
+		rel := <-attachDone
+		rel()
+
+		_, err = subSvc.DeleteHost(ctx, connect.NewRequest(&zfsilov1.DeleteHostRequest{Id: "hst_busy"}))
+		require.NoError(t, err)
 	})
 }
