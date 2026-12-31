@@ -1407,6 +1407,197 @@ func TestVolumeServiceLifecycleAndConcurrency(t *testing.T) {
 		require.Error(t, err)
 		assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
 	})
+
+	t.Run("PublishVolume serializes host CLI mutations across Volumes sharing a SERVER Host", func(t *testing.T) {
+		db := openFileServiceTestDB(t)
+		seedServerAndClientHosts(t, db)
+		for _, id := range []string{"vol_share_a", "vol_share_b"} {
+			require.NoError(t, db.Create(&database.Volume{
+				ID:            id,
+				Name:          "volumes/" + id,
+				DatasetID:     "tank/" + id,
+				CapacityBytes: 1024 * 1024,
+				Status:        database.VolumeStatusINITIAL,
+				ServerHost:    "hosts/hst_give",
+			}).Error)
+		}
+
+		var inFlight atomic.Int32
+		var maxInFlight atomic.Int32
+		var cliCalls atomic.Int32
+		builder := mockExecutorBuilder{
+			build: func(_ *database.Host) (libcommand.Executor, error) {
+				return funcExecutor{fn: func(_ context.Context, cmd string) (*libcommand.CommandResult, error) {
+					if strings.Contains(cmd, "zfs list") {
+						return exitResult(0)
+					}
+					if strings.Contains(cmd, "test -d") {
+						return exitResult(1)
+					}
+					if strings.Contains(cmd, "targetcli") {
+						cliCalls.Add(1)
+						cur := inFlight.Add(1)
+						for {
+							prev := maxInFlight.Load()
+							if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+								break
+							}
+						}
+						time.Sleep(40 * time.Millisecond)
+						inFlight.Add(-1)
+					}
+					return exitResult(0)
+				}}, nil
+			},
+		}
+		coord := service.NewHostCoordinator()
+		svc := service.NewVolumeService(db, &converterimpl.VolumeConverterImpl{}, builder, nil, coord)
+
+		errCh := make(chan error, 2)
+		for _, id := range []string{"vol_share_a", "vol_share_b"} {
+			go func(volID string) {
+				_, err := svc.PublishVolume(ctx, connect.NewRequest(&zfsilov1.PublishVolumeRequest{
+					Id:         volID,
+					ServerHost: "hosts/hst_give",
+					Transport:  zfsilov1.Volume_TRANSPORT_ISCSI,
+				}))
+				errCh <- err
+			}(id)
+		}
+		require.NoError(t, <-errCh)
+		require.NoError(t, <-errCh)
+		assert.Greater(t, cliCalls.Load(), int32(0))
+		assert.Equal(t, int32(1), maxInFlight.Load(), "shared host CLI mutations must serialize under LockHostOS")
+	})
+
+	t.Run("teardown happy path and check-before-mutate idempotency for Unmount, Unstage, Disconnect, and Unpublish", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			osExists bool
+		}{
+			{name: "happy path executes OS teardown", osExists: true},
+			{name: "already-absent OS state skips mutations and clears SQLite", osExists: false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				db := openServiceTestDB(t)
+				seedServerAndClientHosts(t, db)
+				require.NoError(t, db.Create(&database.Volume{
+					ID:            "vol_td",
+					Name:          "volumes/vol_td",
+					DatasetID:     "tank/vol_td",
+					CapacityBytes: 1024 * 1024,
+					Status:        database.VolumeStatusMOUNTED,
+					ServerHost:    "hosts/hst_give",
+					ClientHost:    "hosts/hst_take",
+					StagingPath:   "/mnt/stage",
+					TargetPaths:   datatypes.JSONSlice[string]{"/mnt/pod"},
+					Transport: datatypes.NewJSONType(database.VolumeTransport{
+						Type: database.VolumeTransportTypeISCSI,
+						ISCSI: &database.VolumeTransportISCSI{
+							TargetAddress:     "give",
+							TargetIQN:         "iqn.2006-01.org.linux-iscsi.give:vol-td",
+							TargetPassword:    "target-pw",
+							InitiatorIQN:      "iqn.2006-01.org.linux-iscsi.take",
+							InitiatorPassword: "init-pw",
+						},
+					}),
+				}).Error)
+
+				var cmds []string
+				builder := mockExecutorBuilder{
+					build: func(_ *database.Host) (libcommand.Executor, error) {
+						return funcExecutor{fn: func(_ context.Context, cmd string) (*libcommand.CommandResult, error) {
+							cmds = append(cmds, cmd)
+							switch {
+							case strings.Contains(cmd, "mountpoint -q"):
+								if tc.osExists {
+									return exitResult(0)
+								}
+								return exitResult(1)
+							case strings.Contains(cmd, "iscsiadm -m session"):
+								if tc.osExists {
+									return &libcommand.CommandResult{Stdout: "tcp: [1] give:3260,1 iqn.2006-01.org.linux-iscsi.give:vol-td\n"}, nil
+								}
+								return exitResult(21)
+							case strings.Contains(cmd, "test -d"):
+								if tc.osExists {
+									return exitResult(0)
+								}
+								return exitResult(1)
+							default:
+								return exitResult(0)
+							}
+						}}, nil
+					},
+				}
+				svc := service.NewVolumeService(db, &converterimpl.VolumeConverterImpl{}, builder, nil, nil)
+
+				// UnmountVolume
+				cmds = nil
+				unmountResp, err := svc.UnmountVolume(ctx, connect.NewRequest(&zfsilov1.UnmountVolumeRequest{
+					Id:        "vol_td",
+					MountPath: "/mnt/pod",
+				}))
+				require.NoError(t, err)
+				assert.Equal(t, zfsilov1.Volume_STATUS_STAGED, unmountResp.Msg.Volume.Status)
+				assert.Equal(t, tc.osExists, slicesContainsSubstr(cmds, "umount"))
+
+				// UnstageVolume
+				cmds = nil
+				unstageResp, err := svc.UnstageVolume(ctx, connect.NewRequest(&zfsilov1.UnstageVolumeRequest{Id: "vol_td"}))
+				require.NoError(t, err)
+				assert.Equal(t, zfsilov1.Volume_STATUS_CONNECTED, unstageResp.Msg.Volume.Status)
+				assert.Nil(t, unstageResp.Msg.Volume.StagingPath)
+				assert.Equal(t, tc.osExists, slicesContainsSubstr(cmds, "umount"))
+
+				// DisconnectVolume
+				cmds = nil
+				discResp, err := svc.DisconnectVolume(ctx, connect.NewRequest(&zfsilov1.DisconnectVolumeRequest{Id: "vol_td"}))
+				require.NoError(t, err)
+				assert.Equal(t, zfsilov1.Volume_STATUS_PUBLISHED, discResp.Msg.Volume.Status)
+				assert.Nil(t, discResp.Msg.Volume.ClientHost)
+				assert.Equal(t, tc.osExists, slicesContainsSubstr(cmds, "--logout"))
+				assert.Equal(t, tc.osExists, slicesContainsSubstr(cmds, "targetcli"))
+
+				// UnpublishVolume
+				cmds = nil
+				unpubResp, err := svc.UnpublishVolume(ctx, connect.NewRequest(&zfsilov1.UnpublishVolumeRequest{Id: "vol_td"}))
+				require.NoError(t, err)
+				assert.Equal(t, zfsilov1.Volume_STATUS_INITIAL, unpubResp.Msg.Volume.Status)
+				assert.Equal(t, "hosts/hst_give", unpubResp.Msg.Volume.GetServerHost())
+				assert.Nil(t, unpubResp.Msg.Volume.Transport)
+				assert.Equal(t, tc.osExists, slicesContainsSubstr(cmds, "targetcli"))
+			})
+		}
+
+		t.Run("DisconnectVolume CONNECTED transport error omits stale volume staging message", func(t *testing.T) {
+			db := openServiceTestDB(t)
+			seedServerAndClientHosts(t, db)
+			require.NoError(t, db.Create(&database.Volume{
+				ID:            "vol_disc_bad_tr",
+				Name:          "volumes/vol_disc_bad_tr",
+				DatasetID:     "tank/vol_disc_bad_tr",
+				CapacityBytes: 1024 * 1024,
+				Status:        database.VolumeStatusCONNECTED,
+				ServerHost:    "hosts/hst_give",
+				ClientHost:    "hosts/hst_take",
+				Transport:     datatypes.NewJSONType(database.VolumeTransport{Type: database.VolumeTransportTypeUNSPECIFIED}),
+			}).Error)
+
+			builder := mockExecutorBuilder{
+				build: func(_ *database.Host) (libcommand.Executor, error) {
+					return funcExecutor{fn: func(_ context.Context, _ string) (*libcommand.CommandResult, error) {
+						return exitResult(0)
+					}}, nil
+				},
+			}
+			svc := service.NewVolumeService(db, &converterimpl.VolumeConverterImpl{}, builder, nil, nil)
+			_, err := svc.DisconnectVolume(ctx, connect.NewRequest(&zfsilov1.DisconnectVolumeRequest{Id: "vol_disc_bad_tr"}))
+			require.Error(t, err)
+			assert.NotContains(t, err.Error(), "volume staging")
+		})
+	})
+
 	t.Run("ConnectVolume runs detached Unauthorize when ConnectTarget fails after Authorize", func(t *testing.T) {
 		db := openServiceTestDB(t)
 		seedServerAndClientHosts(t, db)

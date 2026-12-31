@@ -369,6 +369,7 @@ func TestVolumeSyncerEndpointsAndProbes(t *testing.T) {
 
 	t.Run("syncConnect errors when IsConnected lacks ServerHost or ClientHost and no-ops otherwise", func(t *testing.T) {
 		db := openServiceTestDB(t)
+		seedServerAndClientHosts(t, db)
 		var buildCount int
 		builder := mockExecutorBuilder{
 			build: func(_ *database.Host) (libcommand.Executor, error) {
@@ -391,8 +392,10 @@ func TestVolumeSyncerEndpointsAndProbes(t *testing.T) {
 			ID:         "vol_conn_no_client",
 			Status:     database.VolumeStatusCONNECTED,
 			ServerHost: "hosts/hst_give",
+			Transport:  datatypes.NewJSONType(database.VolumeTransport{Type: database.VolumeTransportTypeISCSI}),
 		})
 		require.Error(t, err)
+		assert.Contains(t, err.Error(), "missing server_host or client_host")
 
 		err = syncer.Sync(ctx, &database.Volume{
 			ID:         "vol_conn_no_server",
@@ -400,6 +403,7 @@ func TestVolumeSyncerEndpointsAndProbes(t *testing.T) {
 			ClientHost: "hosts/hst_take",
 		})
 		require.Error(t, err)
+		assert.Contains(t, err.Error(), "missing server_host or client_host")
 	})
 
 	t.Run("syncPublish cleans orphaned deterministic IQN and NQN targets on pinned INITIAL Volumes", func(t *testing.T) {
@@ -839,25 +843,59 @@ func TestVolumeSyncerEndpointsAndProbes(t *testing.T) {
 			}), tc.name)
 		}
 
-		// Canceled ctx on test -d exit 1 must error.
-		canceledCtx, cancel := context.WithCancel(ctx)
-		cancel()
+		// In-flight canceled ctx on test -d exit 1 must error (never treat as absent).
+		testDCalled := false
+		cancelCtx, cancelTestD := context.WithCancel(ctx)
 		cancelBuilder := mockExecutorBuilder{
 			build: func(_ *database.Host) (libcommand.Executor, error) {
 				return funcExecutor{fn: func(_ context.Context, cmd string) (*libcommand.CommandResult, error) {
 					if strings.Contains(cmd, "zfs list") {
 						return exitResult(0)
 					}
-					return exitResult(1)
+					if strings.Contains(cmd, "test -d") {
+						testDCalled = true
+						cancelTestD()
+						return exitResult(1)
+					}
+					return exitResult(0)
 				}}, nil
 			},
 		}
-		require.Error(t, service.NewVolumeSyncer(db, cancelBuilder, nil).Sync(canceledCtx, &database.Volume{
+		require.Error(t, service.NewVolumeSyncer(db, cancelBuilder, nil).Sync(cancelCtx, &database.Volume{
 			ID:         "vol_p",
 			Status:     database.VolumeStatusPUBLISHED,
 			ServerHost: "hosts/hst_give",
 			Transport:  datatypes.NewJSONType(database.VolumeTransport{Type: database.VolumeTransportTypeISCSI}),
 		}))
+		assert.True(t, testDCalled, "expected test -d probe to execute before cancellation")
+
+		// In-flight canceled ctx on iscsiadm -m session exit 21 must error.
+		iscsiadmCalled := false
+		iscsiCancelCtx, cancelIscsi := context.WithCancel(ctx)
+		iscsiCancelBuilder := mockExecutorBuilder{
+			build: func(_ *database.Host) (libcommand.Executor, error) {
+				return funcExecutor{fn: func(_ context.Context, cmd string) (*libcommand.CommandResult, error) {
+					switch {
+					case strings.Contains(cmd, "zfs list"), strings.Contains(cmd, "test -d"):
+						return exitResult(0)
+					case strings.Contains(cmd, "iscsiadm -m session"):
+						iscsiadmCalled = true
+						cancelIscsi()
+						return exitResult(21)
+					default:
+						return exitResult(0)
+					}
+				}}, nil
+			},
+		}
+		require.Error(t, service.NewVolumeSyncer(db, iscsiCancelBuilder, nil).Sync(iscsiCancelCtx, &database.Volume{
+			ID:         "vol_c",
+			Status:     database.VolumeStatusCONNECTED,
+			ServerHost: "hosts/hst_give",
+			ClientHost: "hosts/hst_take",
+			Transport:  datatypes.NewJSONType(database.VolumeTransport{Type: database.VolumeTransportTypeISCSI}),
+		}))
+		assert.True(t, iscsiadmCalled, "expected iscsiadm probe to execute before cancellation")
 
 		// Missing IQN/NQN fails getTargetID and getClientID.
 		okBuilder := mockExecutorBuilder{
@@ -1044,10 +1082,24 @@ func TestSyncVolumeAndSyncVolumesConcurrency(t *testing.T) {
 		var inFlight atomic.Int32
 		var maxInFlight atomic.Int32
 		var deleteOnce sync.Once
+		var (
+			mu        sync.Mutex
+			deleteErr error
+			syncedIDs = make(map[string]bool)
+		)
 		builder := mockExecutorBuilder{
 			build: func(_ *database.Host) (libcommand.Executor, error) {
 				return funcExecutor{fn: func(_ context.Context, cmd string) (*libcommand.CommandResult, error) {
 					if strings.Contains(cmd, "zfs list") {
+						for i := range total {
+							id := fmt.Sprintf("vol_pool_%d", i)
+							if strings.Contains(cmd, "tank/"+id) {
+								mu.Lock()
+								syncedIDs[id] = true
+								mu.Unlock()
+								break
+							}
+						}
 						cur := inFlight.Add(1)
 						for {
 							prev := maxInFlight.Load()
@@ -1057,7 +1109,10 @@ func TestSyncVolumeAndSyncVolumesConcurrency(t *testing.T) {
 						}
 						deleteOnce.Do(func() {
 							// Delete one volume after IDs have been listed so a worker skips it.
-							_ = db.Where("id = ?", "vol_pool_7").Delete(&database.Volume{}).Error
+							err := db.Where("id = ?", "vol_pool_7").Delete(&database.Volume{}).Error
+							mu.Lock()
+							deleteErr = err
+							mu.Unlock()
 						})
 						time.Sleep(30 * time.Millisecond)
 						inFlight.Add(-1)
@@ -1076,6 +1131,12 @@ func TestSyncVolumeAndSyncVolumesConcurrency(t *testing.T) {
 
 		_, err := svc.SyncVolumes(ctx, connect.NewRequest(&zfsilov1.SyncVolumesRequest{}))
 		require.NoError(t, err)
+		require.NoError(t, deleteErr)
+		assert.False(t, syncedIDs["vol_pool_7"], "expected deleted volume vol_pool_7 to be skipped")
+		for i := range 7 {
+			id := fmt.Sprintf("vol_pool_%d", i)
+			assert.True(t, syncedIDs[id], "expected volume %s to be synced", id)
+		}
 		assert.Greater(t, maxInFlight.Load(), int32(1))
 		assert.LessOrEqual(t, maxInFlight.Load(), int32(4))
 
