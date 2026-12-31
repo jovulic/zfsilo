@@ -187,6 +187,89 @@ func extractTargetDetails(transport database.VolumeTransport) (string, string, s
 	}
 }
 
+func extractInitiatorID(transport database.VolumeTransport) string {
+	switch transport.Type {
+	case database.VolumeTransportTypeISCSI:
+		if transport.ISCSI != nil {
+			return transport.ISCSI.InitiatorIQN
+		}
+	case database.VolumeTransportTypeNVMEOF_TCP:
+		if transport.NVMEOF != nil {
+			return transport.NVMEOF.InitiatorNQN
+		}
+	case database.VolumeTransportTypeUNSPECIFIED:
+		// No initiator ID.
+	}
+	return ""
+}
+
+func unpublishOrphanTargets(ctx context.Context, executor libcommand.Executor, host *database.Host, volumeID string, hostCoord *HostCoordinator) error {
+	unlockOS, err := hostCoord.LockHostOS(ctx, host.Name)
+	if err != nil {
+		return err
+	}
+	defer unlockOS()
+
+	if targetIQN, err := host.VolumeIQN(volumeID); err == nil {
+		isPublished, err := checkTargetPublished(ctx, executor, database.VolumeTransportTypeISCSI, targetIQN)
+		if err != nil {
+			return fmt.Errorf("failed to check iscsi target publish state: %w", err)
+		}
+		if isPublished {
+			slogctx.Info(ctx, "unpublishing orphaned iscsi volume", "volumeId", volumeID)
+			err := iscsi.With(executor).UnpublishVolume(ctx, iscsi.UnpublishVolumeArguments{
+				VolumeID:  volumeID,
+				TargetIQN: iscsi.IQN(targetIQN),
+			})
+			if err != nil {
+				return fmt.Errorf("failed to unpublish iscsi volume: %w", err)
+			}
+		}
+	}
+
+	if targetNQN, err := host.VolumeNQN(volumeID); err == nil {
+		isPublished, err := checkTargetPublished(ctx, executor, database.VolumeTransportTypeNVMEOF_TCP, targetNQN)
+		if err != nil {
+			return fmt.Errorf("failed to check nvmeof target publish state: %w", err)
+		}
+		if isPublished {
+			slogctx.Info(ctx, "unpublishing orphaned nvmeof volume", "volumeId", volumeID)
+			err := nvmeof.With(executor).UnpublishVolume(ctx, nvmeof.UnpublishVolumeArguments{
+				TargetNQN: nvmeof.NQN(targetNQN),
+			})
+			if err != nil {
+				return fmt.Errorf("failed to unpublish nvmeof volume: %w", err)
+			}
+		}
+	}
+
+	return nil
+}
+
+func bestEffortUnauthorize(ctx context.Context, producerExecutor libcommand.Executor, transportType database.VolumeTransportType, volumeID, targetID, clientID string) {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), detachedTxTimeout)
+	defer cancel()
+
+	var unauthErr error
+	switch transportType {
+	case database.VolumeTransportTypeISCSI:
+		unauthErr = iscsi.With(producerExecutor).Unauthorize(cleanupCtx, iscsi.UnauthorizeArguments{
+			TargetIQN:    iscsi.IQN(targetID),
+			InitiatorIQN: iscsi.IQN(clientID),
+		})
+	case database.VolumeTransportTypeNVMEOF_TCP:
+		unauthErr = nvmeof.With(producerExecutor).Unauthorize(cleanupCtx, nvmeof.UnauthorizeArguments{
+			TargetNQN:    nvmeof.NQN(targetID),
+			InitiatorNQN: nvmeof.NQN(clientID),
+		})
+	case database.VolumeTransportTypeUNSPECIFIED:
+		return
+	}
+	if unauthErr != nil {
+		slogctx.Warn(cleanupCtx, "failed to unauthorize client during connect rollback", "volumeId", volumeID, slogctx.Err(unauthErr))
+	}
+}
+
 func cleanPath(p string) string {
 	if p == "" {
 		return ""
@@ -688,12 +771,18 @@ func (s *VolumeService) DeleteVolume(ctx context.Context, req *connect.Request[z
 			return nil
 		})
 	} else {
-		executor, _, hostErr := s.getExecutorForHost(ctx, s.database, volumedb.ServerHost)
+		executor, serverHost, hostErr := s.getExecutorForHost(ctx, s.database, volumedb.ServerHost)
 		if hostErr != nil {
 			if code := connect.CodeOf(hostErr); code != connect.CodeUnknown {
 				return nil, hostErr
 			}
 			return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("failed to get producer executor: %w", hostErr))
+		}
+		if cleanupErr := unpublishOrphanTargets(ctx, executor, serverHost, volumedb.ID, s.hostCoord); cleanupErr != nil {
+			if code := connect.CodeOf(cleanupErr); code != connect.CodeUnknown {
+				return nil, cleanupErr
+			}
+			return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("failed to unpublish orphaned targets: %w", cleanupErr))
 		}
 		if destroyErr := zfs.With(executor).DestroyVolume(ctx, zfs.DestroyVolumeArguments{
 			Name: volumedb.DatasetID,
@@ -810,6 +899,7 @@ func (s *VolumeService) PublishVolume(ctx context.Context, req *connect.Request[
 	if err != nil {
 		return nil, err
 	}
+	expectedServerUpdateTime := serverHost.UpdateTime
 	targetAddress, targetPassword, err := getServerConnection(serverHost)
 	if err != nil {
 		return nil, err
@@ -840,6 +930,9 @@ func (s *VolumeService) PublishVolume(ctx context.Context, req *connect.Request[
 			}
 			if _, _, err := getServerConnection(pinHost); err != nil {
 				return err
+			}
+			if !pinHost.UpdateTime.Equal(expectedServerUpdateTime) {
+				return connect.NewError(connect.CodeAborted, errors.New("server host was modified concurrently"))
 			}
 			current, err := gorm.G[*database.Volume](tx).Where("id = ?", volumedb.ID).First(ctx)
 			if err != nil {
@@ -902,8 +995,14 @@ func (s *VolumeService) PublishVolume(ctx context.Context, req *connect.Request[
 							return nil
 						}
 						current.ServerHost = ""
-						_, err = gorm.G[*database.Volume](tx).Select("server_host").Updates(unpinCtx, current)
-						return err
+						rows, err := gorm.G[*database.Volume](tx).Select("server_host").Updates(unpinCtx, current)
+						if err != nil {
+							return err
+						}
+						if rows == 0 {
+							return gorm.ErrRecordNotFound
+						}
+						return nil
 					})
 					cancel()
 					if unpinErr != nil {
@@ -968,7 +1067,17 @@ func (s *VolumeService) PublishVolume(ctx context.Context, req *connect.Request[
 		return nil, connect.NewError(connect.CodeInternal, errors.New("no transport specified for publish"))
 	}
 
-	updated, err := s.commitVolumeTx(ctx, volumedb.ID, expectedUpdateTime, func(_ *gorm.DB, _ context.Context, current *database.Volume) error {
+	updated, err := s.commitVolumeTx(ctx, volumedb.ID, expectedUpdateTime, func(tx *gorm.DB, txCtx context.Context, current *database.Volume) error {
+		freshServer, err := s.loadHost(txCtx, tx, req.Msg.ServerHost)
+		if err != nil {
+			return err
+		}
+		if _, _, err := getServerConnection(freshServer); err != nil {
+			return err
+		}
+		if !freshServer.UpdateTime.Equal(expectedServerUpdateTime) {
+			return connect.NewError(connect.CodeAborted, errors.New("server host was modified concurrently"))
+		}
 		current.Transport = datatypes.NewJSONType(transport)
 		current.ServerHost = req.Msg.ServerHost
 		current.Status = database.VolumeStatusPUBLISHED
@@ -1031,9 +1140,12 @@ func (s *VolumeService) UnpublishVolume(ctx context.Context, req *connect.Reques
 	}
 
 	previousTransport := volumedb.Transport.Data()
-	targetID, err := getTargetID(host, previousTransport, volumedb.ID)
-	if err != nil {
-		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("failed to generate target ID: %w", err))
+	targetID, _, _, extractErr := extractTargetDetails(previousTransport)
+	if extractErr != nil || targetID == "" {
+		targetID, err = getTargetID(host, previousTransport, volumedb.ID)
+		if err != nil {
+			return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("failed to generate target ID: %w", err))
+		}
 	}
 
 	// OS execution outside any SQLite transaction.
@@ -1206,6 +1318,7 @@ func (s *VolumeService) ConnectVolume(ctx context.Context, req *connect.Request[
 
 	isConnected, probeErr := checkTargetConnected(ctx, consumerExecutor, transport.Type, targetID)
 	if probeErr != nil {
+		bestEffortUnauthorize(ctx, producerExecutor, transport.Type, volumedb.ID, targetID, clientID)
 		unlockOS()
 		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("failed to check target connection: %w", probeErr))
 	}
@@ -1233,6 +1346,7 @@ func (s *VolumeService) ConnectVolume(ctx context.Context, req *connect.Request[
 			err = errors.New("no transport specified on volume")
 		}
 		if err != nil {
+			bestEffortUnauthorize(ctx, producerExecutor, transport.Type, volumedb.ID, targetID, clientID)
 			unlockOS()
 			return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("failed to connect volume: %w", err))
 		}
@@ -1381,9 +1495,12 @@ func (s *VolumeService) DisconnectVolume(ctx context.Context, req *connect.Reque
 		return nil, err
 	}
 
-	clientID, err := getClientID(clientHost, transport)
-	if err != nil {
-		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("failed to get client ID for volume disconnection: %w", err))
+	clientID := extractInitiatorID(transport)
+	if clientID == "" {
+		clientID, err = getClientID(clientHost, transport)
+		if err != nil {
+			return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("failed to get client ID for volume disconnection: %w", err))
+		}
 	}
 
 	// OS execution outside any SQLite transaction under sorted host OS locks.
@@ -1500,6 +1617,9 @@ func (s *VolumeService) StageVolume(ctx context.Context, req *connect.Request[zf
 	defer unlock()
 
 	stagingPath := cleanPath(req.Msg.StagingPath)
+	if stagingPath == "/" {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("staging path must not be root"))
+	}
 
 	// Phase 1: read-only lookup and state checks.
 	volumedb, err := gorm.G[*database.Volume](s.database).Where("id = ?", req.Msg.Id).First(ctx)
@@ -1711,6 +1831,9 @@ func (s *VolumeService) MountVolume(ctx context.Context, req *connect.Request[zf
 	defer unlock()
 
 	mountPath := cleanPath(req.Msg.MountPath)
+	if mountPath == "/" {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("mount path must not be root"))
+	}
 
 	// Phase 1: read-only lookup and state checks.
 	volumedb, err := gorm.G[*database.Volume](s.database).Where("id = ?", req.Msg.Id).First(ctx)
@@ -1781,13 +1904,13 @@ func (s *VolumeService) MountVolume(ctx context.Context, req *connect.Request[zf
 		if err != nil {
 			return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("failed to bind mount volume: %w", err))
 		}
+	}
 
-		if volumedb.Mode == database.VolumeModeFILESYSTEM {
-			// TODO: I should properly expose the volume to non-root users.
-			_, err = literal.With(consumerExecutor).Run(ctx, fmt.Sprintf("chmod 0777 %s", mountPath))
-			if err != nil {
-				return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("failed to chmod mount path: %w", err))
-			}
+	if volumedb.Mode == database.VolumeModeFILESYSTEM {
+		// TODO: I should properly expose the volume to non-root users.
+		_, err = literal.With(consumerExecutor).Run(ctx, fmt.Sprintf("chmod 0777 %s", mountPath))
+		if err != nil {
+			return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("failed to chmod mount path: %w", err))
 		}
 	}
 
@@ -1825,6 +1948,9 @@ func (s *VolumeService) UnmountVolume(ctx context.Context, req *connect.Request[
 	defer unlock()
 
 	mountPath := cleanPath(req.Msg.MountPath)
+	if mountPath == "/" {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("mount path must not be root"))
+	}
 
 	// Phase 1: read-only lookup and idempotency check.
 	volumedb, err := gorm.G[*database.Volume](s.database).Where("id = ?", req.Msg.Id).First(ctx)

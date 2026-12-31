@@ -212,46 +212,7 @@ func (s *VolumeSyncer) syncPublish(ctx context.Context, volumedb *database.Volum
 
 	// For pinned unpublished Volumes, probe both deterministic IQN and NQN
 	// targets regardless of Transport.Type to heal orphans left before Tx 2.
-	unlockOS, err := s.hostCoord.LockHostOS(ctx, host.Name)
-	if err != nil {
-		return err
-	}
-	defer unlockOS()
-
-	if targetIQN, err := host.VolumeIQN(volumedb.ID); err == nil {
-		isPublished, err := checkTargetPublished(ctx, executor, database.VolumeTransportTypeISCSI, targetIQN)
-		if err != nil {
-			return fmt.Errorf("failed to check iscsi target publish state: %w", err)
-		}
-		if isPublished {
-			slogctx.Info(ctx, "unpublishing orphaned iscsi volume during sync", "volumeId", volumedb.ID)
-			err := iscsi.With(executor).UnpublishVolume(ctx, iscsi.UnpublishVolumeArguments{
-				VolumeID:  volumedb.ID,
-				TargetIQN: iscsi.IQN(targetIQN),
-			})
-			if err != nil {
-				return fmt.Errorf("failed to unpublish iscsi volume: %w", err)
-			}
-		}
-	}
-
-	if targetNQN, err := host.VolumeNQN(volumedb.ID); err == nil {
-		isPublished, err := checkTargetPublished(ctx, executor, database.VolumeTransportTypeNVMEOF_TCP, targetNQN)
-		if err != nil {
-			return fmt.Errorf("failed to check nvmeof target publish state: %w", err)
-		}
-		if isPublished {
-			slogctx.Info(ctx, "unpublishing orphaned nvmeof volume during sync", "volumeId", volumedb.ID)
-			err := nvmeof.With(executor).UnpublishVolume(ctx, nvmeof.UnpublishVolumeArguments{
-				TargetNQN: nvmeof.NQN(targetNQN),
-			})
-			if err != nil {
-				return fmt.Errorf("failed to unpublish nvmeof volume: %w", err)
-			}
-		}
-	}
-
-	return nil
+	return unpublishOrphanTargets(ctx, executor, host, volumedb.ID, s.hostCoord)
 }
 
 func (s *VolumeSyncer) syncConnect(ctx context.Context, volumedb *database.Volume) error {
