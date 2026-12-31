@@ -13,7 +13,7 @@ ZFSilo targets self-hosted and homelab Kubernetes clusters running on Linux, plu
 
 Both `app` and `csi` start with `start --config <path>`, accepting either a file path or `-` for stdin. They terminate gracefully on `SIGINT` and `SIGTERM` via `graterm` with a one-minute shutdown timeout.
 
-On startup, `app` opens SQLite, initializes encryption, runs `AutoMigrate`, starts its HTTPS ConnectRPC/gRPC server (plus `grpcui` reflection loopback), and runs `SyncHosts` to reconcile every Config-managed Host in `hosts`. The `csi` binary resolves its `node.host` ID from one of three sources configured in `node.host.type`: a literal `VALUE`, an environment variable (`ENV`) or a file (`PATH`).
+On startup, `app` opens SQLite, initializes encryption, runs `AutoMigrate`, starts its HTTPS ConnectRPC/gRPC server (plus `grpcui` reflection loopback), and runs `SyncHosts` to reconcile every Config-managed Host in `hosts`. Because `app` uses in-memory locks that do not coordinate across processes (D-0006), Kubernetes deployments must run a single `app` instance with a `Recreate` rollout strategy rather than overlapping `RollingUpdate` pods. The `csi` binary resolves its `node.host` ID from one of three sources configured in `node.host.type`: a literal `VALUE`, an environment variable (`ENV`) or a file (`PATH`).
 
 ## Infrastructure
 
@@ -31,7 +31,7 @@ The local dev stack in `nix/stacks/dev/` runs a QEMU NixOS `host` VM that manage
 
 ## Releasing
 
-Operators roll out a release produced by [DELIVERY](09_DELIVERY.md#releases) by pulling the new `ghcr.io/jovulic/zfsilo` and `ghcr.io/jovulic/zfsilo-csi` image tags (or Nix binaries) and restarting `app` and `csi`. Keeping compatible versions of `app` and `csi` aligned matters while the API is pre-`v1.0`. After a host reboot or service upgrade, operators call `SyncVolumes` to re-verify active exports, sessions and mounts against SQLite (EP-05).
+Operators roll out a release produced by [DELIVERY](09_DELIVERY.md#releases) by pulling the new `ghcr.io/jovulic/zfsilo` and `ghcr.io/jovulic/zfsilo-csi` image tags (or Nix binaries) and restarting `app` with a `Recreate` strategy (so old and new pods never overlap) and `csi`. Keeping compatible versions of `app` and `csi` aligned matters while the API is pre-`v1.0`. After a host reboot or service upgrade, operators call `SyncVolumes` to re-verify active exports, sessions and mounts against SQLite (EP-05).
 
 Rolling back means deploying the prior version's images or binaries, provided no incompatible schema changes occurred in SQLite.
 
@@ -43,5 +43,6 @@ The `app` server exposes unauthenticated gRPC health checks (`grpc.health.v1.Hea
 
 ## Decisions
 
+- [D-0006 Volume lifecycle and reconciliation](../decisions/0006-volume-lifecycle-and-reconciliation.md)
 - [D-0009 Static Bearer auth and config host sync](../decisions/0009-static-bearer-auth-and-host-sync.md)
 - [D-0012 Nix delivery and MicroVM stack](../decisions/0012-nix-delivery-and-microvm-stack.md)

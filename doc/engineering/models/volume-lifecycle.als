@@ -87,6 +87,23 @@ pred pinServerHost[v: Volume, s: Host] {
   unchangedOtherVolumes[v]
 }
 
+pred unpinServerHost[v: Volume] {
+  v in Cluster.volumes
+  v.status = INITIAL
+  some v.serverHost
+  v.zvolState = ABSENT
+  Cluster.volumes' = Cluster.volumes
+  Cluster.hosts' = Cluster.hosts
+  v.status' = INITIAL
+  no v.serverHost'
+  v.zvolState' = ABSENT
+  v.clientHost' = v.clientHost
+  v.transport' = v.transport
+  v.stagingPath' = v.stagingPath
+  v.targetPaths' = v.targetPaths
+  unchangedOtherVolumes[v]
+}
+
 pred publishVolume[v: Volume, s: Host, t: Transport] {
   v in Cluster.volumes
   s in Cluster.hosts and s.role = SERVER
@@ -318,6 +335,7 @@ fact traces {
   always (
     (some v: Volume | createVolume[v])
     or (some v: Volume, s: Host | pinServerHost[v, s])
+    or (some v: Volume | unpinServerHost[v])
     or (some v: Volume, s: Host, t: Transport | publishVolume[v, s, t])
     or (some v: Volume | unpublishVolume[v])
     or (some v: Volume, c: Host | connectVolume[v, c])
@@ -372,6 +390,20 @@ run canPinThenPublish {
     )
 } for 1 Volume, 2 Host, 1 Path, 5 steps expect 1
 
+run canUnpinAndRepublishElsewhere {
+  some v: Volume, s1, s2: Host, t: Transport |
+    s1 != s2 and s1.role = SERVER and s2.role = SERVER
+    and eventually (
+      v in Cluster.volumes and v.status = INITIAL and v.serverHost = s1 and v.zvolState = ABSENT
+      and after eventually (
+        v in Cluster.volumes and v.status = INITIAL and no v.serverHost and v.zvolState = ABSENT
+        and after eventually (
+          v in Cluster.volumes and v.status = PUBLISHED and v.serverHost = s2 and v.transport = t and v.zvolState = PRESENT
+        )
+      )
+    )
+} for 1 Volume, 3 Host, 1 Path, 6 steps expect 1
+
 run canDeleteUnreferencedHost {
   some h: Host, v: Volume |
     h.role = CLIENT
@@ -406,7 +438,8 @@ assert pinnedServerAndZvolConsistency {
   always (
     all v: Cluster.volumes |
       (v.zvolState = PRESENT implies some v.serverHost)
-      and ((v in Cluster.volumes' and some v.serverHost) implies v.serverHost' = v.serverHost)
+      and ((v in Cluster.volumes' and v.zvolState = PRESENT) implies (v.zvolState' = PRESENT and v.serverHost' = v.serverHost))
+      and ((v in Cluster.volumes' and some v.serverHost and some v.serverHost') implies v.serverHost' = v.serverHost)
   )
 }
 check pinnedServerAndZvolConsistency for 2 Volume, 3 Host, 2 Path, 6 steps expect 0

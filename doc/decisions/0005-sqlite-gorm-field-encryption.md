@@ -14,7 +14,7 @@ The `app` control plane needs persistent storage for `Host` records, `Volume` li
 - Encrypt sensitive fields in single-pass GORM `BeforeSave`, `AfterSave` and `AfterFind` hooks (without `BeforeUpdate` or `AfterUpdate`) using Argon2id key derivation (with a random salt of at least 16 bytes persisted in `system_settings` via conflict-safe insert) and AES-256-GCM, clearing plaintext byte slices on return, as described in [SECURITY](../engineering/07_SECURITY.md#encryption).
 - Scope the derived key per `*gorm.DB` through a one-time immutable `gorm.Plugin` (`InitCrypto` rejects re-initialization). Stage field mutations atomically in local variables with cloned nested struct pointers so partial errors never mix plaintext and ciphertext.
 - Strip SQL trace bind parameters via `gorm.ParamsFilter` while retaining parameterized SQL on error and slow-query warning logs.
-- Persist zero-value updates through `Select("*").Omit("create_time").Updates(...)` (and explicit mutable-column `Select` in `UpdateHost` and `UpdateVolume`) while checking `rowsAffected == 0`, preserving `create_time` and unrelated or unrecognized columns while avoiding `db.Save` upserts.
+- Persist zero-value updates through `Select("*").Omit("create_time").Updates(...)` (and explicit targeted-column `Select` in `UpdateHost`, `UpdateVolume` and `PublishVolume` `server_host` pin/unpin) while checking `rowsAffected == 0`, preserving `create_time` and unrelated or unrecognized columns while avoiding `db.Save` upserts.
 
 ## Why
 

@@ -13,10 +13,11 @@ flowchart LR
 | Direction | What | When |
 | --- | --- | --- |
 | To `app` | `CreateVolume`, `DeleteVolume`, `GetVolume`, `ListVolumes`, `UpdateVolume` | CSI controller CRUD, validation, expansion and modification |
+| To `app` | `GetHost` | CSI `ControllerPublishVolume` node verification |
 | To `app` | `PublishVolume`, `UnpublishVolume`, `ConnectVolume`, `DisconnectVolume` | CSI `ControllerPublishVolume`, `ControllerUnpublishVolume` and `NodeStageVolume` / `NodeUnstageVolume` |
 | To `app` | `StageVolume`, `UnstageVolume`, `MountVolume`, `UnmountVolume`, `StatsVolume` | CSI Node staging, bind mounting and volume stats |
 | To `app` | `GetCapacity` | CSI `GetCapacity` |
-| From `app` | `Volume`, `Stats` and ConnectRPC errors | Mapped to CSI responses and gRPC status codes |
+| From `app` | `Volume`, `Host`, `Stats` and ConnectRPC errors | Mapped to CSI responses and gRPC status codes |
 
 ## Linking
 
@@ -27,7 +28,7 @@ flowchart LR
 | Volume name | `vol_<name>` ID and `volumes/vol_<name>` name | `pgdata` becomes `vol_pgdata` |
 | `parent_dataset_id` parameter | Prefix for `Volume.dataset_id` | `tank` + `vol_pgdata` becomes `tank/vol_pgdata` |
 | `storage_host` parameter | `server_host` passed via `VolumeContext` to `PublishVolume` | `hosts/hst_give` |
-| `transport` parameter | `Volume.transport` (`iscsi` default, or `nvmeof` / `nvmeof_tcp`) | `TRANSPORT_ISCSI` |
+| `transport` parameter | `Volume.transport` and `VolumeContext["transport"]` (`iscsi` default, or `nvmeof` / `nvmeof_tcp`) | `TRANSPORT_ISCSI` |
 | `sparse` parameter | `Volume.sparse` (`"true"` enables thin provisioning) | `true` |
 | `o_<key>` parameters | `Volume.options` mutable ZFS properties | `o_compression=lz4` |
 | CSI Node ID | `Host.name` resolved from `node.host` config | `hosts/hst_take` |
@@ -38,7 +39,7 @@ flowchart LR
 `csi` advertises `CONTROLLER_SERVICE`, online volume expansion, create/delete, publish/unpublish, list, capacity, modify, stage/unstage and stats capabilities. Snapshot RPCs (`CreateSnapshot`, `DeleteSnapshot`, `ListSnapshots`, `GetSnapshot`) are intentionally unimplemented and return `InvalidArgument`.
 
 - **Identity.** Returns plugin name `zfsilo-csi`, build version and readiness `true`.
-- **Controller.** `CreateVolume` defaults to `FILESYSTEM` mode and 1 GiB when unset. `GetCapacity` forwards `parent_dataset_id` and `storage_host` parameters to `Service.GetCapacity` (D-0007). `ControllerPublishVolume` verifies the node exists through `HostService.GetHost`, then calls `PublishVolume` (falling back to the Volume's pinned `server_host` when `storage_host` is unset) and `ConnectVolume` (C-03). `ControllerUnpublishVolume` reverses them via `DisconnectVolume` then `UnpublishVolume`. `ControllerExpandVolume` calls `UpdateVolume` with the new `capacity_bytes` and sets `NodeExpansionRequired = true`. `ControllerModifyVolume` sends `o_*` mutable parameters to `UpdateVolume`.
+- **Controller.** `CreateVolume` defaults to `FILESYSTEM` mode and 1 GiB when unset, and records `transport` in `VolumeContext` alongside `storage_host`. `GetCapacity` forwards `parent_dataset_id` and `storage_host` parameters to `Service.GetCapacity` (D-0007). `ControllerPublishVolume` verifies the node exists through `HostService.GetHost`, then calls `PublishVolume` (falling back to the Volume's pinned `server_host` when `storage_host` is unset, and preferring `Volume.transport`, then `VolumeContext["transport"]`, then `TRANSPORT_ISCSI`) and `ConnectVolume` (C-03). `ControllerUnpublishVolume` reverses them via `DisconnectVolume` then `UnpublishVolume`. `ControllerExpandVolume` calls `UpdateVolume` with the new `capacity_bytes` and sets `NodeExpansionRequired = true`. `ControllerModifyVolume` sends `o_*` mutable parameters to `UpdateVolume`.
 - **Node.** `NodeStageVolume` ensures the Volume is connected to `csi`'s own Host ID and calls `StageVolume`. `NodeUnstageVolume` unstages and disconnects if connected to this node. `NodePublishVolume` and `NodeUnpublishVolume` call `MountVolume` and `UnmountVolume`. `NodeGetVolumeStats` verifies `volume_path` is in `target_paths` and calls `StatsVolume`. `NodeExpandVolume` returns the updated `capacity_bytes` already resized by `UpdateVolume`.
 
 ## Keeping in step
