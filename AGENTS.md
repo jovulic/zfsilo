@@ -30,4 +30,4 @@ Use the terms [Terms](doc/product/01_PRODUCT.md#terms) and [DOMAIN](doc/engineer
 
 - Every tool comes from the Nix dev shell, which direnv loads on entering the repository, or `nix develop`. A new tool is added to `flake.nix`, not installed globally.
 - An agent's shell may not load direnv, so run tools through the dev shell, as in `nix develop -c just check` or `nix develop -c openspec list`.
-- The OpenSpec commands and skills in `.agent/` and `.gemini/` are generated. Do not edit them. After upgrading OpenSpec, regenerate them with `openspec update`.
+- The OpenSpec workflows and skills in `.agent/` are generated. Do not edit them. After upgrading OpenSpec, regenerate them with `openspec update`.
