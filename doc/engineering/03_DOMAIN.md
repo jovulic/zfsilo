@@ -47,7 +47,7 @@ erDiagram
 
 Once published, a Volume references its pinned `server_host` (`SERVER` role) and its chosen **Transport**. When connected, it references at most one `client_host` (`CLIENT` role) (C-02). When staged, it records one absolute `staging_path` on that `CLIENT` Host. When mounted, it records one or more absolute `target_paths` bind-mounted from `staging_path` on that `CLIENT` Host.
 
-**Transport** holds the export protocol for a Volume, either `ISCSI` or `NVMEOF_TCP`. It captures target address, target identifier (IQN or NQN), target password, and—while connected—initiator identifier and initiator password derived from the participating Hosts (C-04).
+**Transport** holds the export protocol for a Volume, either `ISCSI` or `NVMEOF_TCP`. It captures target address, target identifier (IQN or NQN), target password, and—while connected—initiator identifier and initiator password derived from the participating Hosts (C-04). `CreateVolume` may record a creation-time transport preference preserved until first `PublishVolume` (defaulting to `ISCSI` when neither creation nor publish specifies one), while active target details are populated on publish.
 
 ## Lifecycle
 
@@ -70,13 +70,13 @@ stateDiagram-v2
 
 Each state enforces exact structural invariants verified by the Alloy model in [volume-lifecycle.als](models/volume-lifecycle.als).
 
-- **INITIAL.** No target export, no `client_host`, no `staging_path` and no `target_paths`. Before first publish, `server_host` is empty and the Zvol is absent. After unpublish, `server_host` stays pinned and the Zvol remains present until `DeleteVolume` destroys it (C-06).
+- **INITIAL.** No target export, no `client_host`, no `staging_path` and no `target_paths`. Before first publish, `server_host` is empty and the Zvol is absent, except when a first `PublishVolume` pins `server_host` after preflight and fails ambiguously before completing Zvol creation or publish (keeping `server_host` pinned for retry or `DeleteVolume`, C-06). After unpublish, `server_host` stays pinned and the Zvol remains present until `DeleteVolume` destroys it (C-06).
 - **PUBLISHED.** A `SERVER` Host is pinned, its Zvol exists, `transport` is set and the target is exported. `client_host`, `staging_path` and `target_paths` are empty.
 - **CONNECTED.** Exactly one `CLIENT` Host is authorized on the target and logged in (C-02). `staging_path` and `target_paths` are empty.
 - **STAGED.** One `staging_path` is set and mounted on the `CLIENT` Host. `target_paths` is empty.
 - **MOUNTED.** One or more `target_paths` are bind-mounted from `staging_path` on the `CLIENT` Host.
 
-`DeleteVolume` is allowed only in `INITIAL` and destroys the backing Zvol when `server_host` is pinned (C-06). `DisconnectVolume` is refused while `STAGED` or `MOUNTED`, and `UnpublishVolume` is refused while `CONNECTED`, `STAGED` or `MOUNTED`. `server_host` never switches to another Host once assigned (C-06).
+`CreateVolume` clears caller-supplied `server_host`, `client_host`, `staging_path` and `target_paths` while preserving a creation-time `transport` preference. Higher-state idempotent repeats succeed when parameters match (`PublishVolume` from `PUBLISHED` through `MOUNTED`, `ConnectVolume` from `CONNECTED` through `MOUNTED` and `StageVolume` in `STAGED` or `MOUNTED`, C-01). `DeleteVolume` is allowed only in `INITIAL` and destroys the backing Zvol when `server_host` is pinned (C-06). `UnpublishVolume` is refused while `CONNECTED`, `STAGED` or `MOUNTED`, `DisconnectVolume` is refused while `STAGED` or `MOUNTED`, `UnstageVolume` is refused while `INITIAL`, `PUBLISHED` or `MOUNTED`, and `MountVolume` refuses a canonical `mount_path` equal to `staging_path`. `server_host` never switches to another Host once assigned (C-06).
 
 ## Decisions
 

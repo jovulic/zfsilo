@@ -57,7 +57,7 @@ Setup and quick-start steps live in the root [README](../../README.md). Environm
 
 Tests run at two levels so fast checks stay hermetic and storage behavior is still verified against real Linux kernels (T-03).
 
-- **Unit tests.** `just test_short` runs tests in `app/internal/database`, `app/internal/converter`, `app/internal/command/*` pure helpers and `lib/*` with no external infrastructure required.
+- **Unit tests.** `just test_short` runs tests in `app/internal/database`, `app/internal/converter`, `app/internal/command/*` pure helpers, `app/internal/service`, `csi/internal/service` and `lib/*` with no external infrastructure required.
 - **Integration and CSI conformance tests.** `just test` runs against the `give` and `take` MicroVMs started by `just dev` plus a running `app` instance. It exercises live ZFS, iSCSI, NVMe-oF TCP, filesystem and mount wrappers and runs the official Kubernetes `csi-test` sanity suite for both `ISCSI` and `NVMEOF_TCP` transports (C-01, C-02, C-03).
 
 ## Code

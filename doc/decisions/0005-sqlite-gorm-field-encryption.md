@@ -35,7 +35,7 @@ The `app` control plane needs persistent storage for `Host` records, `Volume` li
 
 - Running `app` requires a writable local directory on a local filesystem for SQLite WAL sidecar files (`-wal` and `-shm`), or an in-memory DSN for testing, plus `database.encryptionKey`.
 - If a write fails after `BeforeSave` encrypts fields in place, GORM skips `AfterSave` and the in-memory struct remains encrypted, so callers discard failed structs immediately.
-- `_txlock=immediate` acquires write locks at transaction start, increasing contention when long transactions wrap host OS commands until lifecycle handlers run database transactions separately from OS execution.
+- `_txlock=immediate` acquires write locks at transaction start, so Volume lifecycle handlers run read-only lookups and host OS commands outside write transactions and commit state changes in short detached `BEGIN IMMEDIATE` transactions (D-0006).
 - With `SetMaxOpenConns(1)` on `app/config.json`'s `file::memory:?cache=shared` DSN, concurrent reads also block for the full duration of an active write transaction.
 - Losing the SQLite file or `encryptionKey` renders stored credentials unrecoverable.
 - Schema changes beyond additive columns require manual migration steps because there are no versioned SQL migration files.

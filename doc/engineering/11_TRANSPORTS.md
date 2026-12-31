@@ -58,15 +58,15 @@ During online expansion (`UpdateVolume` while connected, J-04), `app` rescans th
 
 ## Reconciliation
 
-`VolumeSyncer` implements `SyncVolume` and `SyncVolumes` to converge actual OS state to match stored SQLite state without distributed undo stacks (EP-05, D-0006, J-06). It runs five ordered checks on each Volume.
+`VolumeSyncer` implements `SyncVolume` and `SyncVolumes` to converge actual OS state to match stored SQLite state without distributed undo stacks (EP-05, D-0006, J-06). It runs two passes on each Volume so lower layers are never torn down beneath active mounts. Pass one tears down layers above the stored status top-down (`Mount`, `Stage`, `Connect`, `Publish`), and pass two reconciles layers up to the stored status bottom-up (`ZFS`, `Publish`, `Connect`, `Stage`, `Mount`).
 
 - **ZFS.** Creates the Zvol on `server_host` if missing.
-- **Publish.** Checks configfs target presence and publishes or unpublishes to match `IsPublished()`.
-- **Connect.** Checks configfs ACL and active session (`iscsiadm` or `nvme list-subsys`) and reconciles both directions to match `IsConnected()`.
-- **Stage.** Checks `mountpoint -q` at `staging_path`, formatting if needed, and mounts or unmounts to match `IsStaged()`.
-- **Mount.** Reconciles bind mounts on `target_paths` to match `IsMounted()`.
+- **Publish.** Probes configfs (`test -d`) under the host OS lock, publishes missing targets when `IsPublished()`, and probes both deterministic IQN and NQN target paths to unpublish lingering targets on pinned `INITIAL` Volumes.
+- **Connect.** Reads target endpoints from `Host.Role.Server.Endpoint`, checks configfs ACLs and exact session tokens from unpiped `iscsiadm -m session` or `nvme list-subsys` under sorted host OS locks, and reconciles both directions to match `IsConnected()`.
+- **Stage.** Checks quoted `mountpoint -q` at `staging_path`, loads the `SERVER` Host from SQLite only when mounting is needed, waits for the client block device (`WaitForDevice`), formats unformatted `FILESYSTEM` devices, and mounts or unmounts to match `IsStaged()`.
+- **Mount.** Unmounts stale `target_paths` when not `MOUNTED` (even when `staging_path` is empty) and bind-mounts missing `target_paths` only when `MOUNTED`.
 
-The state transitions and invariants this reconciliation upholds are formally modeled in [volume-lifecycle.als](models/volume-lifecycle.als).
+`SyncVolumes` reconciles Volumes using a bounded four-worker pool, acquiring each per-volume lock, reloading fresh records, skipping concurrently deleted Volumes and honoring context cancellation promptly. The state transitions and invariants this reconciliation upholds are formally modeled in [volume-lifecycle.als](models/volume-lifecycle.als).
 
 ## Decisions
 

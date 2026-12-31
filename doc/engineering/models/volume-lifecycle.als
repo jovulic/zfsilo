@@ -18,6 +18,8 @@ sig Volume {
   var status: lone VolumeStatus,
   var serverHost: lone Host,
   var clientHost: lone Host,
+  // Models the active export transport. CreateVolume may record a creation-time
+  // transport preference that is preserved until the first PublishVolume.
   var transport: lone Transport,
   var stagingPath: lone Path,
   var targetPaths: set Path,
@@ -67,14 +69,32 @@ pred createVolume[v: Volume] {
   unchangedOtherVolumes[v]
 }
 
+pred pinServerHost[v: Volume, s: Host] {
+  v in Cluster.volumes
+  s in Cluster.hosts and s.role = SERVER
+  v.status = INITIAL
+  no v.serverHost
+  v.zvolState = ABSENT
+  Cluster.volumes' = Cluster.volumes
+  Cluster.hosts' = Cluster.hosts
+  v.status' = INITIAL
+  v.serverHost' = s
+  v.zvolState' = ABSENT
+  v.clientHost' = v.clientHost
+  v.transport' = v.transport
+  v.stagingPath' = v.stagingPath
+  v.targetPaths' = v.targetPaths
+  unchangedOtherVolumes[v]
+}
+
 pred publishVolume[v: Volume, s: Host, t: Transport] {
   v in Cluster.volumes
   s in Cluster.hosts and s.role = SERVER
   Cluster.volumes' = Cluster.volumes
   Cluster.hosts' = Cluster.hosts
   (
-    // Idempotent repeat when already PUBLISHED with matching server and transport (C-01).
-    (v.status = PUBLISHED and v.serverHost = s and v.transport = t and unchangedVolume[v])
+    // Idempotent repeat when already PUBLISHED or higher with matching server and transport (C-01).
+    (v.status in PUBLISHED + CONNECTED + STAGED + MOUNTED and v.serverHost = s and v.transport = t and unchangedVolume[v])
     or
     // Transition INITIAL -> PUBLISHED, lazily creating Zvol and pinning serverHost (C-06).
     (
@@ -121,8 +141,8 @@ pred connectVolume[v: Volume, c: Host] {
   Cluster.volumes' = Cluster.volumes
   Cluster.hosts' = Cluster.hosts
   (
-    // Idempotent repeat when already CONNECTED to the same CLIENT host (C-01).
-    (v.status = CONNECTED and v.clientHost = c and unchangedVolume[v])
+    // Idempotent repeat when already CONNECTED or higher to the same CLIENT host (C-01).
+    (v.status in CONNECTED + STAGED + MOUNTED and v.clientHost = c and unchangedVolume[v])
     or
     // Transition PUBLISHED -> CONNECTED for a single CLIENT host (C-02).
     (
@@ -297,6 +317,7 @@ fact traces {
   init
   always (
     (some v: Volume | createVolume[v])
+    or (some v: Volume, s: Host | pinServerHost[v, s])
     or (some v: Volume, s: Host, t: Transport | publishVolume[v, s, t])
     or (some v: Volume | unpublishVolume[v])
     or (some v: Volume, c: Host | connectVolume[v, c])
@@ -340,6 +361,17 @@ run canRepublishPinnedVolume {
     )
 } for 1 Volume, 2 Host, 1 Path, 7 steps expect 1
 
+run canPinThenPublish {
+  some v: Volume, s: Host, t: Transport |
+    s.role = SERVER
+    and eventually (
+      v in Cluster.volumes and v.status = INITIAL and v.serverHost = s and v.zvolState = ABSENT
+      and after eventually (
+        v in Cluster.volumes and v.status = PUBLISHED and v.serverHost = s and v.transport = t and v.zvolState = PRESENT
+      )
+    )
+} for 1 Volume, 2 Host, 1 Path, 5 steps expect 1
+
 run canDeleteUnreferencedHost {
   some h: Host, v: Volume |
     h.role = CLIENT
@@ -373,7 +405,7 @@ check singleClientAndRoleSeparation for 2 Volume, 3 Host, 2 Path, 6 steps expect
 assert pinnedServerAndZvolConsistency {
   always (
     all v: Cluster.volumes |
-      (v.zvolState = PRESENT iff some v.serverHost)
+      (v.zvolState = PRESENT implies some v.serverHost)
       and ((v in Cluster.volumes' and some v.serverHost) implies v.serverHost' = v.serverHost)
   )
 }

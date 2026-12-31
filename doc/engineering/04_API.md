@@ -31,7 +31,7 @@ Create and delete RPCs manage stored records and backing storage safely.
 - **Create.** `CreateHost` inserts a Host record. `CreateVolume` inserts a Volume record in `INITIAL` state without creating its Zvol yet (C-06).
 - **Partial update.** `UpdateHost` and `UpdateVolume` accept a `google.protobuf.Struct` containing `id` plus mutable fields only. `UpdateHost` rejects `by_config = true` Hosts with `FailedPrecondition` (D-0009) and otherwise updates `connection`, `ids` and `key`. `UpdateVolume` updates `struct`, `capacity_bytes` and `options` (D-0008), then pushes `volsize` and properties to ZFS and triggers client rescan and online resize when connected.
 - **Delete.** `DeleteHost` rejects `by_config = true` Hosts (D-0009) and Hosts still referenced by any Volume (C-05). `DeleteVolume` requires `INITIAL` state and destroys the backing Zvol when `server_host` is pinned (C-06).
-- **Lifecycle and sync.** `PublishVolume`, `UnpublishVolume`, `ConnectVolume`, `DisconnectVolume`, `StageVolume`, `UnstageVolume`, `MountVolume` and `UnmountVolume` advance or reverse one step of the five-state lifecycle and return the current Volume unchanged when already in the target state (C-01). `SyncVolume` and `SyncVolumes` run [Reconciliation](11_TRANSPORTS.md#reconciliation) on demand.
+- **Lifecycle and sync.** `PublishVolume`, `UnpublishVolume`, `ConnectVolume`, `DisconnectVolume`, `StageVolume`, `UnstageVolume`, `MountVolume` and `UnmountVolume` advance or reverse one step of the five-state lifecycle and succeed idempotently when already in the target state or a matching higher state (C-01). Per-volume in-memory locks serialize mutations on the same Volume while allowing operations on distinct Volumes to run concurrently, and waiting callers honor context cancellation. `SyncVolume` and `SyncVolumes` run [Reconciliation](11_TRANSPORTS.md#reconciliation) on demand, with `SyncVolumes` bounding concurrency across workers and skipping concurrently deleted Volumes.
 
 ## Errors
 
@@ -39,12 +39,14 @@ Handlers return ConnectRPC error codes mapped directly from validation, state an
 
 | Code | When returned |
 | --- | --- |
-| `InvalidArgument` | Request fails `protovalidate` rules, malformed page token, wrong field type in update struct, or invalid lifecycle state transition |
+| `InvalidArgument` | Request fails `protovalidate` rules, malformed page token, wrong field type in update struct, invalid Host role, missing `SERVER` endpoint, or invalid lifecycle state transition |
 | `Unauthenticated` | Missing, malformed or unknown Bearer token |
 | `NotFound` | Referenced Host or Volume does not exist |
 | `AlreadyExists` | Create conflicts with an existing Host or Volume ID |
-| `FailedPrecondition` | `UpdateHost` or `DeleteHost` on a `by_config = true` Host (D-0009), `DeleteHost` while referenced by Volumes (C-05), or `DeleteVolume` when ZFS reports `dataset is busy` |
-| `Internal` | Unexpected database, executor or OS command failure |
+| `FailedPrecondition` | `UpdateHost` or `DeleteHost` on a `by_config = true` Host (D-0009), `DeleteHost` while referenced by Volumes or during an in-flight `ConnectVolume` attachment (C-05), `ConnectVolume` when already connected to a different `CLIENT` Host (C-02, C-03), or `DeleteVolume` when ZFS reports `dataset is busy` |
+| `Aborted` | Optimistic `update_time` check detects a concurrent Volume or Host modification during a lifecycle commit |
+| `Canceled` / `DeadlineExceeded` | Caller context is canceled or expires while waiting on a lock or running sync |
+| `Internal` | Unexpected database, executor, missing nested transport detail or OS command failure |
 
 ## Versions
 

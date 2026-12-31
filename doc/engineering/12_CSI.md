@@ -38,7 +38,7 @@ flowchart LR
 `csi` advertises `CONTROLLER_SERVICE`, online volume expansion, create/delete, publish/unpublish, list, capacity, modify, stage/unstage and stats capabilities. Snapshot RPCs (`CreateSnapshot`, `DeleteSnapshot`, `ListSnapshots`, `GetSnapshot`) are intentionally unimplemented and return `InvalidArgument`.
 
 - **Identity.** Returns plugin name `zfsilo-csi`, build version and readiness `true`.
-- **Controller.** `CreateVolume` defaults to `FILESYSTEM` mode and 1 GiB when unset. `GetCapacity` forwards `parent_dataset_id` and `storage_host` parameters to `Service.GetCapacity` (D-0007). `ControllerPublishVolume` calls `PublishVolume` then `ConnectVolume`. `ControllerUnpublishVolume` reverses them via `DisconnectVolume` then `UnpublishVolume`. `ControllerExpandVolume` calls `UpdateVolume` with the new `capacity_bytes` and sets `NodeExpansionRequired = true`. `ControllerModifyVolume` sends `o_*` mutable parameters to `UpdateVolume`.
+- **Controller.** `CreateVolume` defaults to `FILESYSTEM` mode and 1 GiB when unset. `GetCapacity` forwards `parent_dataset_id` and `storage_host` parameters to `Service.GetCapacity` (D-0007). `ControllerPublishVolume` verifies the node exists through `HostService.GetHost`, then calls `PublishVolume` (falling back to the Volume's pinned `server_host` when `storage_host` is unset) and `ConnectVolume` (C-03). `ControllerUnpublishVolume` reverses them via `DisconnectVolume` then `UnpublishVolume`. `ControllerExpandVolume` calls `UpdateVolume` with the new `capacity_bytes` and sets `NodeExpansionRequired = true`. `ControllerModifyVolume` sends `o_*` mutable parameters to `UpdateVolume`.
 - **Node.** `NodeStageVolume` ensures the Volume is connected to `csi`'s own Host ID and calls `StageVolume`. `NodeUnstageVolume` unstages and disconnects if connected to this node. `NodePublishVolume` and `NodeUnpublishVolume` call `MountVolume` and `UnmountVolume`. `NodeGetVolumeStats` verifies `volume_path` is in `target_paths` and calls `StatsVolume`. `NodeExpandVolume` returns the updated `capacity_bytes` already resized by `UpdateVolume`.
 
 ## Keeping in step
@@ -47,7 +47,7 @@ Idempotency checks in `csi` match CSI v1 retry expectations (C-01, C-03). On `Al
 
 ## Failures
 
-`csi/internal/service/validate.go` rejects invalid names, negative ranges, unsupported access modes and unknown mutable parameter prefixes (anything without `o_`) with gRPC `InvalidArgument`. `csi/internal/service/error.go` maps ConnectRPC codes one-to-one to gRPC status codes. When `app` rejects a malformed Volume ID with `InvalidArgument`, `csi` maps it to `NotFound` for lookups or treats it as idempotent success on delete, unpublish, unstage and unmount, satisfying the `csi-test` sanity suite (C-03).
+`csi/internal/service/validate.go` rejects invalid names, negative ranges, unsupported access modes and unknown mutable parameter prefixes (anything without `o_`) with gRPC `InvalidArgument`. `csi/internal/service/error.go` maps ConnectRPC codes one-to-one to gRPC status codes and inspects the unwrapped Connect error message (excluding the code prefix) when detecting malformed ID errors so other `InvalidArgument` errors keep their code. When `app` rejects a malformed Volume or Host ID with `InvalidArgument`, `csi` maps it to `NotFound` for lookups or treats it as idempotent success on delete, unpublish, unstage and unmount, satisfying the `csi-test` sanity suite (C-03).
 
 ## Decisions
 
