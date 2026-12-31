@@ -235,6 +235,14 @@ func (s *CSIService) CreateVolume(ctx context.Context, req *csi.CreateVolumeRequ
 	if storageHost := params["storage_host"]; storageHost != "" {
 		volContext["storage_host"] = storageHost
 	}
+	switch transport {
+	case zfsilov1.Volume_TRANSPORT_NVMEOF_TCP:
+		volContext["transport"] = "nvmeof_tcp"
+	case zfsilov1.Volume_TRANSPORT_ISCSI:
+		volContext["transport"] = "iscsi"
+	case zfsilov1.Volume_TRANSPORT_UNSPECIFIED:
+		// Leave unset.
+	}
 
 	resp, err := s.volumeClient.CreateVolume(ctx, connect.NewRequest(&zfsilov1.CreateVolumeRequest{
 		Volume: &zfsilov1.Volume{
@@ -317,8 +325,14 @@ func (s *CSIService) ControllerPublishVolume(ctx context.Context, req *csi.Contr
 	vol := getResp.Msg.Volume
 
 	transport := zfsilov1.Volume_TRANSPORT_ISCSI
-	if vol.Transport != nil {
+	if vol.Transport != nil && *vol.Transport != zfsilov1.Volume_TRANSPORT_UNSPECIFIED {
 		transport = *vol.Transport
+	} else if rawTransport := req.GetVolumeContext()["transport"]; rawTransport != "" {
+		parsed, parseErr := Parameters{"transport": rawTransport}.Transport()
+		if parseErr != nil {
+			return nil, parseErr
+		}
+		transport = parsed
 	}
 
 	// Verify node exists before publishing (preserves C-03 when storage_host is omitted).

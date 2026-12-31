@@ -231,10 +231,15 @@ func (f *fakeHostHandler) GetHost(ctx context.Context, req *connect.Request[zfsi
 type fakeVolumeHandler struct {
 	zfsilov1connect.UnimplementedVolumeServiceHandler
 
+	createVolume  func(context.Context, *connect.Request[zfsilov1.CreateVolumeRequest]) (*connect.Response[zfsilov1.CreateVolumeResponse], error)
 	getVolume     func(context.Context, *connect.Request[zfsilov1.GetVolumeRequest]) (*connect.Response[zfsilov1.GetVolumeResponse], error)
 	deleteVolume  func(context.Context, *connect.Request[zfsilov1.DeleteVolumeRequest]) (*connect.Response[zfsilov1.DeleteVolumeResponse], error)
 	publishVolume func(context.Context, *connect.Request[zfsilov1.PublishVolumeRequest]) (*connect.Response[zfsilov1.PublishVolumeResponse], error)
 	connectVolume func(context.Context, *connect.Request[zfsilov1.ConnectVolumeRequest]) (*connect.Response[zfsilov1.ConnectVolumeResponse], error)
+}
+
+func (f *fakeVolumeHandler) CreateVolume(ctx context.Context, req *connect.Request[zfsilov1.CreateVolumeRequest]) (*connect.Response[zfsilov1.CreateVolumeResponse], error) {
+	return f.createVolume(ctx, req)
 }
 
 func (f *fakeVolumeHandler) GetVolume(ctx context.Context, req *connect.Request[zfsilov1.GetVolumeRequest]) (*connect.Response[zfsilov1.GetVolumeResponse], error) {
@@ -548,6 +553,92 @@ func TestControllerPublishVolumeNodeCheck(t *testing.T) {
 		})
 		if status.Code(err) != codes.InvalidArgument {
 			t.Fatalf("expected codes.InvalidArgument, got %v (%v)", status.Code(err), err)
+		}
+	})
+
+	t.Run("CreateVolume stores transport in VolumeContext and ControllerPublishVolume preserves it after unpublish", func(t *testing.T) {
+		var gotTransport zfsilov1.Volume_Transport
+		svc := newTestCSIService(t,
+			&fakeHostHandler{
+				getHost: func(_ context.Context, _ *connect.Request[zfsilov1.GetHostRequest]) (*connect.Response[zfsilov1.GetHostResponse], error) {
+					return connect.NewResponse(&zfsilov1.GetHostResponse{
+						Host: &zfsilov1.Host{Id: "hst_take", Name: "hosts/hst_take"},
+					}), nil
+				},
+			},
+			&fakeVolumeHandler{
+				createVolume: func(_ context.Context, req *connect.Request[zfsilov1.CreateVolumeRequest]) (*connect.Response[zfsilov1.CreateVolumeResponse], error) {
+					return connect.NewResponse(&zfsilov1.CreateVolumeResponse{
+						Volume: &zfsilov1.Volume{
+							Id:            req.Msg.Volume.Id,
+							CapacityBytes: req.Msg.Volume.CapacityBytes,
+							Transport:     req.Msg.Volume.Transport,
+						},
+					}), nil
+				},
+				getVolume: func(_ context.Context, _ *connect.Request[zfsilov1.GetVolumeRequest]) (*connect.Response[zfsilov1.GetVolumeResponse], error) {
+					return connect.NewResponse(&zfsilov1.GetVolumeResponse{
+						Volume: &zfsilov1.Volume{
+							Id:         "vol_nvme",
+							ServerHost: proto.String("hosts/hst_give"),
+							Transport:  nil, // Cleared by UnpublishVolume.
+						},
+					}), nil
+				},
+				publishVolume: func(_ context.Context, req *connect.Request[zfsilov1.PublishVolumeRequest]) (*connect.Response[zfsilov1.PublishVolumeResponse], error) {
+					gotTransport = req.Msg.Transport
+					return connect.NewResponse(&zfsilov1.PublishVolumeResponse{
+						Volume: &zfsilov1.Volume{Id: "vol_nvme"},
+					}), nil
+				},
+				connectVolume: func(_ context.Context, req *connect.Request[zfsilov1.ConnectVolumeRequest]) (*connect.Response[zfsilov1.ConnectVolumeResponse], error) {
+					return connect.NewResponse(&zfsilov1.ConnectVolumeResponse{
+						Volume: &zfsilov1.Volume{
+							Id:         "vol_nvme",
+							ClientHost: proto.String(req.Msg.ClientHost),
+						},
+					}), nil
+				},
+			},
+		)
+
+		createResp, err := svc.CreateVolume(ctx, &csi.CreateVolumeRequest{
+			Name:               "nvme",
+			VolumeCapabilities: []*csi.VolumeCapability{blockCapability()},
+			Parameters: map[string]string{
+				"parent_dataset_id": "tank",
+				"transport":         "nvmeof",
+				"storage_host":      "hosts/hst_give",
+			},
+		})
+		if err != nil {
+			t.Fatalf("unexpected CreateVolume error: %v", err)
+		}
+		if createResp.Volume.VolumeContext["transport"] != "nvmeof_tcp" {
+			t.Fatalf("expected VolumeContext[transport]=nvmeof_tcp, got %q", createResp.Volume.VolumeContext["transport"])
+		}
+
+		_, err = svc.ControllerPublishVolume(ctx, &csi.ControllerPublishVolumeRequest{
+			VolumeId:         "vol_nvme",
+			NodeId:           "hosts/hst_take",
+			VolumeCapability: blockCapability(),
+			VolumeContext:    createResp.Volume.VolumeContext,
+		})
+		if err != nil {
+			t.Fatalf("unexpected ControllerPublishVolume error: %v", err)
+		}
+		if gotTransport != zfsilov1.Volume_TRANSPORT_NVMEOF_TCP {
+			t.Fatalf("expected NVMEOF_TCP transport on re-attach, got %v", gotTransport)
+		}
+
+		_, err = svc.ControllerPublishVolume(ctx, &csi.ControllerPublishVolumeRequest{
+			VolumeId:         "vol_nvme",
+			NodeId:           "hosts/hst_take",
+			VolumeCapability: blockCapability(),
+			VolumeContext:    map[string]string{"transport": "bogus"},
+		})
+		if status.Code(err) != codes.InvalidArgument {
+			t.Fatalf("expected codes.InvalidArgument for invalid VolumeContext[transport], got %v (%v)", status.Code(err), err)
 		}
 	})
 }
