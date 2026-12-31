@@ -939,18 +939,90 @@ func TestSyncVolumeAndSyncVolumesConcurrency(t *testing.T) {
 		require.NoError(t, <-done1)
 
 		// Context canceled inside s.syncer.Sync preserves CodeCanceled (not CodeInternal).
+		liveCancelCtx, cancelLive := context.WithCancel(ctx)
 		cancelBuilder := mockExecutorBuilder{
 			build: func(_ *database.Host) (libcommand.Executor, error) {
 				return funcExecutor{fn: func(_ context.Context, _ string) (*libcommand.CommandResult, error) {
+					cancelLive()
 					return nil, context.Canceled
 				}}, nil
 			},
 		}
 		cancelSyncer := service.NewVolumeSyncer(db, cancelBuilder, nil)
 		cancelSvc := service.NewVolumeService(db, &converterimpl.VolumeConverterImpl{}, cancelBuilder, cancelSyncer, nil)
-		_, err = cancelSvc.SyncVolume(ctx, connect.NewRequest(&zfsilov1.SyncVolumeRequest{Id: "vol_sync_lock"}))
+		_, err = cancelSvc.SyncVolume(liveCancelCtx, connect.NewRequest(&zfsilov1.SyncVolumeRequest{Id: "vol_sync_lock"}))
 		require.Error(t, err)
 		assert.Equal(t, connect.CodeCanceled, connect.CodeOf(err))
+
+		// Internal child context.DeadlineExceeded while caller ctx is active maps to CodeInternal.
+		timeoutBuilder := mockExecutorBuilder{
+			build: func(_ *database.Host) (libcommand.Executor, error) {
+				return funcExecutor{fn: func(_ context.Context, _ string) (*libcommand.CommandResult, error) {
+					return nil, context.DeadlineExceeded
+				}}, nil
+			},
+		}
+		timeoutSyncer := service.NewVolumeSyncer(db, timeoutBuilder, nil)
+		timeoutSvc := service.NewVolumeService(db, &converterimpl.VolumeConverterImpl{}, timeoutBuilder, timeoutSyncer, nil)
+		_, err = timeoutSvc.SyncVolume(ctx, connect.NewRequest(&zfsilov1.SyncVolumeRequest{Id: "vol_sync_lock"}))
+		require.Error(t, err)
+		assert.Equal(t, connect.CodeInternal, connect.CodeOf(err))
+	})
+
+	t.Run("SyncVolumes records internal DeadlineExceeded without exiting workers early", func(t *testing.T) {
+		db := openFileServiceTestDB(t)
+		seedServerAndClientHosts(t, db)
+		for i := range 6 {
+			id := fmt.Sprintf("vol_to_%d", i)
+			require.NoError(t, db.Create(&database.Volume{
+				ID:            id,
+				Name:          "volumes/" + id,
+				DatasetID:     "tank/" + id,
+				CapacityBytes: 1024 * 1024,
+				Status:        database.VolumeStatusINITIAL,
+				ServerHost:    "hosts/hst_give",
+			}).Error)
+		}
+
+		var (
+			mu        sync.Mutex
+			attempted []string
+		)
+		builder := mockExecutorBuilder{
+			build: func(_ *database.Host) (libcommand.Executor, error) {
+				return funcExecutor{fn: func(_ context.Context, cmd string) (*libcommand.CommandResult, error) {
+					if strings.Contains(cmd, "zfs list") {
+						for i := range 6 {
+							id := fmt.Sprintf("vol_to_%d", i)
+							if strings.Contains(cmd, "tank/"+id) {
+								mu.Lock()
+								attempted = append(attempted, id)
+								mu.Unlock()
+								if i < 5 {
+									return nil, context.DeadlineExceeded
+								}
+								return exitResult(0)
+							}
+						}
+					}
+					if strings.Contains(cmd, "test -d") {
+						return exitResult(1)
+					}
+					return exitResult(0)
+				}}, nil
+			},
+		}
+		coord := service.NewHostCoordinator()
+		syncer := service.NewVolumeSyncer(db, builder, coord)
+		svc := service.NewVolumeService(db, &converterimpl.VolumeConverterImpl{}, builder, syncer, coord)
+
+		_, err := svc.SyncVolumes(ctx, connect.NewRequest(&zfsilov1.SyncVolumesRequest{}))
+		require.Error(t, err)
+		assert.Equal(t, connect.CodeInternal, connect.CodeOf(err))
+		assert.Len(t, attempted, 6, "workers must keep processing remaining volumes on child timeouts")
+		for i := range 5 {
+			assert.Contains(t, err.Error(), fmt.Sprintf("vol_to_%d", i))
+		}
 	})
 
 	t.Run("SyncVolumes bounds concurrency to 4, skips deleted Volumes, and cancels immediately", func(t *testing.T) {

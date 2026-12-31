@@ -2165,11 +2165,11 @@ func (s *VolumeService) SyncVolume(ctx context.Context, req *connect.Request[zfs
 	}
 
 	if err = s.syncer.Sync(ctx, volumedb); err != nil {
-		if code := connect.CodeOf(err); code == connect.CodeCanceled || code == connect.CodeDeadlineExceeded {
-			return nil, err
-		}
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return nil, contextToConnectError(err)
+		if ctx.Err() != nil {
+			if code := connect.CodeOf(err); code == connect.CodeCanceled || code == connect.CodeDeadlineExceeded {
+				return nil, err
+			}
+			return nil, contextToConnectError(ctx.Err())
 		}
 		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("failed to sync volume: %w", err))
 	}
@@ -2238,11 +2238,7 @@ func (s *VolumeService) SyncVolumes(ctx context.Context, _ *connect.Request[zfsi
 				syncErr := s.syncer.Sync(ctx, volumedb)
 				unlock()
 				if syncErr != nil {
-					if ctx.Err() != nil ||
-						errors.Is(syncErr, context.Canceled) ||
-						errors.Is(syncErr, context.DeadlineExceeded) ||
-						connect.CodeOf(syncErr) == connect.CodeCanceled ||
-						connect.CodeOf(syncErr) == connect.CodeDeadlineExceeded {
+					if ctx.Err() != nil {
 						return
 					}
 					mu.Lock()
